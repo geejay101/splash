@@ -15,7 +15,7 @@
 // eight rows on Qwen3.8-27B. A decode cycle's bounds follow it: the KV a
 // lane's block writes past the context (SPLASH_SPECULATIVE_SCRATCH_TOKENS),
 // the KV the engine holds for a lane's cycle and the decode arena's rows.
-#define SPLASH_TARGET_VERIFY_ROWS 16u
+#define SPLASH_TARGET_VERIFY_ROWS 32u
 // The rows of a lane's verify block and of its pending path that the narrow
 // GDN decode kernels hold (kernels/decode/gdn.metal, those without _r16, which
 // hold SPLASH_TARGET_VERIFY_ROWS): a draft's block, a chain or a tree. A step

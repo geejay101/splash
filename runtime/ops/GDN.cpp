@@ -29,8 +29,9 @@ static_assert(offsetof(GDNDecodeBatchParams, conv_layer_bytes) == 8);
 
 // The rows of a lane's block and of its pending path the decode kernels hold
 // (kernels/decode/gdn.metal): the narrow rows (SPLASH_GDN_NARROW_ROWS), and
-// with _r16 every row of a verify block.
-static_assert(SPLASH_TARGET_VERIFY_ROWS == 16 && SPLASH_GDN_NARROW_ROWS < SPLASH_TARGET_VERIFY_ROWS,
+// with _r16 every row of a verify block (the suffix is the block's, whatever
+// its rows: the kernels take SPLASH_TARGET_VERIFY_ROWS). A row mask is 32 bits.
+static_assert(SPLASH_TARGET_VERIFY_ROWS <= 32 && SPLASH_GDN_NARROW_ROWS < SPLASH_TARGET_VERIFY_ROWS,
               "the _r16 kernels hold every row of a block");
 
 // The compiled GDN shapes (kernels/prefill/gdn.metal, kernels/decode/gdn.metal),
@@ -267,7 +268,7 @@ PreparedInput GDN::addDecode(metal::CommandGraph &graph, GdnDecodeBuffers buffer
     params.step_tape[lane] = tape.stepSlot + layerOffset;
     params.pending_path[lane] = tape.pendingPath;
     // A pending path holds rows of a step, its anchor's first.
-    if ((tape.pendingPath && !(tape.pendingPath & 1)) || tape.pendingPath >> SPLASH_TARGET_VERIFY_ROWS ||
+    if ((tape.pendingPath && !(tape.pendingPath & 1)) || uint64_t{tape.pendingPath} >> SPLASH_TARGET_VERIFY_ROWS ||
         params.pending_tape[lane] % 16 || params.step_tape[lane] % 16)
       throw std::invalid_argument("invalid GDN decode tape");
     for (uint32_t other = 0; other <= lane; ++other)

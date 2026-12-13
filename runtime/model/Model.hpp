@@ -746,8 +746,10 @@ struct ExecutionLimits final {
   // then its window unit's.
   [[nodiscard]] static constexpr uint32_t runwayPages(uint32_t extentPages, uint32_t lanes,
                                                       uint32_t blockPages) noexcept {
-    const uint32_t pages =
-        warmupKvPages * (lanes > defaultLanes ? lanes : defaultLanes) / defaultLanes * blockPages;
+    // Twice as many pages for each doubling of the verify block past 16
+    // rows: a measured point takes a verify block of KV (StepCosts::lanePages).
+    const uint32_t pages = warmupKvPages * (lanes > defaultLanes ? lanes : defaultLanes) / defaultLanes *
+                           (targetVerifyRows > 16 ? targetVerifyRows / 16 : 1) * blockPages;
     return (pages + extentPages - 1) / extentPages * extentPages;
   }
   // The most rows of a decode step of `lanes` lanes: a verify block a lane,
@@ -762,7 +764,14 @@ struct ExecutionLimits final {
   // unit's plan stores fewer than 16 rows (one or two rows on the column
   // tile, three to eight split: a lone lane's short step, a head's short last
   // pass), which keeps bf16 activations.
-  [[nodiscard]] static constexpr uint32_t stepRows(uint32_t lanes) noexcept { return lanes * targetVerifyRows; }
+  // At most maximumStepRows whatever the lanes: a lane may take a verify
+  // block of up to targetVerifyRows rows, but no step more than the decode
+  // tiles hold (ops::kMaximumStagedRows), so a step of many lanes gives each
+  // fewer (StepCosts::steps).
+  static constexpr uint32_t maximumStepRows = 128;
+  [[nodiscard]] static constexpr uint32_t stepRows(uint32_t lanes) noexcept {
+    return lanes * targetVerifyRows < maximumStepRows ? lanes * targetVerifyRows : maximumStepRows;
+  }
   static constexpr uint32_t draftQueryRows = SPLASH_DRAFT_QUERY_ROWS;
   static constexpr uint32_t draftProposalTokens = SPLASH_DRAFT_PROPOSAL_TOKENS;
   // The most rows of a lane's verify block, which every target kernel takes.
