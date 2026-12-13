@@ -37,7 +37,7 @@ constexpr uint64_t kPromptProgressFixedBytes = 20;
 constexpr uint64_t kTokensFixedBytes = 16;
 constexpr uint64_t kMaskRequestFixedBytes = 24;
 constexpr uint64_t kPixelsRequestFixedBytes = 12;
-constexpr uint64_t kDoneFixedBytes = 62;
+constexpr uint64_t kDoneFixedBytes = 70;
 constexpr uint64_t kErrorFixedBytes = 27;
 constexpr uint64_t kStatusJsonFixedBytes = 8;
 constexpr uint64_t kStartFailedFixedBytes = 26;
@@ -576,7 +576,8 @@ std::optional<ProtocolIssue> validateDone(const DoneEvent &event) {
   // Each cycle verified at least one drafted token and accepted at most all.
   if (speculation.acceptedDraftTokens > speculation.draftedTokens ||
       speculation.cycles > speculation.draftedTokens ||
-      (speculation.draftedTokens != 0 && speculation.cycles == 0)) {
+      (speculation.draftedTokens != 0 && speculation.cycles == 0) ||
+      speculation.fullCycles > speculation.longCycles || speculation.longCycles > speculation.cycles) {
     return invalidEvent(IssueCode::InvalidCount, event.requestId,
                         "done speculative counts are inconsistent");
   }
@@ -790,6 +791,8 @@ EncodedEvent encodeDone(const DoneEvent &event) {
   writer.u32(event.speculation.draftedTokens);
   writer.u32(event.speculation.acceptedDraftTokens);
   writer.u32(event.speculation.cycles);
+  writer.u32(event.speculation.longCycles);
+  writer.u32(event.speculation.fullCycles);
   writer.u32(static_cast<uint32_t>(event.optionLogits.size()));
   for (float logit : event.optionLogits)
     writer.f32(logit);

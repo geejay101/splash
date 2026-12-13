@@ -153,12 +153,20 @@ class ResponseTimingsTests(HarnessTestCase):
             drafted_tokens=210,
             accepted_draft_tokens=70,
             draft_cycles=30,
+            long_cycles=4,
+            full_cycles=1,
         )
         timings = timings_dict(result)
         self.assertEqual((timings["draft_n"], timings["draft_n_accepted"]), (210, 70))
         self.assertEqual(
             metrics_dict(result)["speculation"],
-            {"drafted_tokens": 210, "accepted_draft_tokens": 70, "cycles": 30},
+            {
+                "drafted_tokens": 210,
+                "accepted_draft_tokens": 70,
+                "cycles": 30,
+                "long_cycles": 4,
+                "full_cycles": 1,
+            },
         )
         # A request without a draft reports none.
         result = NativeResult("length", 100, 50, 10.0, 100.0, 120.0)

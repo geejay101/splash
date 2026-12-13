@@ -294,7 +294,7 @@ const std::vector<std::pair<std::string, EngineEvent>> &engineEvents() {
       {"mask_request_verify", MaskRequestEvent{91, 7, 4, {101, 102, 103}, {kNoMaskParent, 0, 0}}},
       {"pixels_request", PixelsRequestEvent{91, {0, 2, 3}}},
       {"done", DoneEvent{91, EngineFinishReason::Stop, 4096, 512, 1000, 2000,
-                         3500, {}, 64, {350, 280, 50}}},
+                         3500, {}, 64, {350, 280, 50, 12, 3}}},
       {"done_scored", DoneEvent{91, EngineFinishReason::Stop, 4096, 0, 1000, 0,
                                 3500, {1.5f, -2.25f, 0.5f}, 32}},
       {"done_bounded", DoneEvent{91, EngineFinishReason::Length, 4096, 63, 1000,
@@ -483,9 +483,9 @@ void testScoreRequestAndDoneLogits() {
   auto encodedDone = serializeEvent(scored, kLimits);
   CHECK(test, encodedDone);
   if (encodedDone) {
-    CHECK(test, encodedDone.value->size() == kFrameHeaderBytes + 62 + 12);
+    CHECK(test, encodedDone.value->size() == kFrameHeaderBytes + 70 + 12);
     CHECK(test, loadU32(*encodedDone.value, kFrameHeaderBytes + 42) == 96);
-    CHECK(test, loadU32(*encodedDone.value, kFrameHeaderBytes + 58) == 3);
+    CHECK(test, loadU32(*encodedDone.value, kFrameHeaderBytes + 66) == 3);
   }
 
   DoneEvent generation{91, EngineFinishReason::Length, 10, 4, 1, 2, 3, {}};
@@ -500,7 +500,11 @@ void testScoreRequestAndDoneLogits() {
   for (const auto counts : {splash::engine::SpeculativeCounts{7, 8, 1},
                              splash::engine::SpeculativeCounts{7, 0, 0},
                              splash::engine::SpeculativeCounts{0, 0, 1},
-                             splash::engine::SpeculativeCounts{7, 0, 8}}) {
+                             splash::engine::SpeculativeCounts{7, 0, 8},
+                             // More whole blocks than long cycles, more long
+                             // cycles than cycles.
+                             splash::engine::SpeculativeCounts{7, 5, 2, 1, 2},
+                             splash::engine::SpeculativeCounts{7, 5, 2, 3, 0}}) {
     DoneEvent invalid = generation;
     invalid.speculation = counts;
     expectEventIssue(test, invalid, IssueCode::InvalidCount);

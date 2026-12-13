@@ -2094,6 +2094,10 @@ void Engine::apply(const Pending &command, std::span<const ModelStepResult> resu
       active.speculation.draftedTokens += result.draftedTokens;
       active.speculation.acceptedDraftTokens += result.acceptedDraftTokens;
       active.speculation.cycles += result.draftedTokens != 0;
+      active.speculation.longCycles +=
+          result.draftedTokens != 0 && result.retainedTokens > model::ExecutionLimits::draftQueryRows;
+      active.speculation.fullCycles +=
+          result.draftedTokens != 0 && result.retainedTokens >= model::ExecutionLimits::targetVerifyRows;
       // A terminal anchor is emitted without a target KV row; it never enters
       // a cached block.
       const uint32_t storedTokens =

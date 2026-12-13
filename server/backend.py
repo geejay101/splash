@@ -157,6 +157,10 @@ class NativeResult:
     # The engine ended the response at a bound of its own, short of
     # max_new_tokens: what the SSD cache or memory holds of its context.
     bounded: bool = False
+    # Draft cycles past a draft's block, and of whole verify blocks
+    # (protocol.DoneEvent).
+    long_cycles: int = 0
+    full_cycles: int = 0
 
     @functools.cached_property
     def metrics(self):
@@ -1695,6 +1699,8 @@ class NativeBackend:
                 drafted_tokens=done.drafted_tokens,
                 accepted_draft_tokens=done.accepted_draft_tokens,
                 draft_cycles=done.draft_cycles,
+                long_cycles=done.long_cycles,
+                full_cycles=done.full_cycles,
                 bounded=done.bounded,
             )
             if job.latency is not None:

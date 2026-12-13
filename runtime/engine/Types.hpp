@@ -49,6 +49,13 @@ struct SpeculativeCounts final {
   uint32_t draftedTokens = 0;
   uint32_t acceptedDraftTokens = 0;
   uint32_t cycles = 0;
+  // Of the cycles, those that retained more tokens than a draft's block
+  // (ExecutionLimits::draftQueryRows), which only a host chain (a lookup
+  // chain or a grammar's forced tokens) proposes past, and those that
+  // retained a whole verify block (ExecutionLimits::targetVerifyRows), the
+  // most a cycle may.
+  uint32_t longCycles = 0;
+  uint32_t fullCycles = 0;
 
   bool operator==(const SpeculativeCounts &) const = default;
 };

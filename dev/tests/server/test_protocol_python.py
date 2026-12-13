@@ -207,7 +207,20 @@ def engine_events():
         ),
         "pixels_request": p.PixelsRequestEvent(91, (0, 2, 3)),
         "done": p.DoneEvent(
-            91, p.FinishReason.STOP, 4096, 512, 1000, 2000, 3500, (), 64, 350, 280, 50
+            91,
+            p.FinishReason.STOP,
+            4096,
+            512,
+            1000,
+            2000,
+            3500,
+            (),
+            64,
+            350,
+            280,
+            50,
+            long_cycles=12,
+            full_cycles=3,
         ),
         "done_scored": p.DoneEvent(
             91, p.FinishReason.STOP, 4096, 0, 1000, 0, 3500, (1.5, -2.25, 0.5), 32
@@ -780,15 +793,28 @@ class ProtocolPythonTests(unittest.TestCase):
             drafted_tokens=210,
             accepted_draft_tokens=70,
             draft_cycles=30,
+            long_cycles=9,
+            full_cycles=2,
         )
         self.assertEqual(decode_event(native_peer.serialize_event(done)), done)
-        for counts in ((7, 8, 1), (7, 0, 0), (0, 0, 1), (7, 0, 8)):
+        # The last two: more whole blocks than long cycles, more long cycles
+        # than cycles.
+        for counts in (
+            (7, 8, 1, 0, 0),
+            (7, 0, 0, 0, 0),
+            (0, 0, 1, 0, 0),
+            (7, 0, 8, 0, 0),
+            (7, 5, 2, 1, 2),
+            (7, 5, 2, 3, 0),
+        ):
             with self.subTest(counts=counts):
                 bad = replace(
                     done,
                     drafted_tokens=counts[0],
                     accepted_draft_tokens=counts[1],
                     draft_cycles=counts[2],
+                    long_cycles=counts[3],
+                    full_cycles=counts[4],
                 )
                 self.assert_protocol_error(
                     p.FailureClass.PROTOCOL_FATAL,

@@ -467,7 +467,13 @@ class NativeBackendContractTests(unittest.TestCase):
         self.assertEqual(result.metrics["cache"]["deduplicated_tokens"], 64)
         self.assertEqual(
             result.metrics["speculation"],
-            {"drafted_tokens": 14, "accepted_draft_tokens": 4, "cycles": 2},
+            {
+                "drafted_tokens": 14,
+                "accepted_draft_tokens": 4,
+                "cycles": 2,
+                "long_cycles": 0,
+                "full_cycles": 0,
+            },
         )
         self.assertEqual(result.prefill_tokens, 2)
         self.assertEqual(result.start_to_first_token_ms, 1.25)

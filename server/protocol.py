@@ -16,7 +16,7 @@ from dataclasses import dataclass, fields
 from enum import IntEnum, IntFlag
 from typing import TypeAlias
 
-PROTOCOL_VERSION = 20
+PROTOCOL_VERSION = 21
 # A frame is its header, the magic, the protocol version, the frame type and
 # the payload length, then the payload.
 FRAME_HEADER_BYTES = 16
@@ -83,7 +83,7 @@ _TOKENS = struct.Struct("<QII")
 _MASK_REQUEST = struct.Struct("<QQII")
 # Request id, span count; the span indices follow.
 _PIXELS_REQUEST = struct.Struct("<QI")
-_DONE = struct.Struct("<QBBIIQQQIIIII")
+_DONE = struct.Struct("<QBBIIQQQIIIIIII")
 # Failure class, retryable, retry after, request, capacity limit, fits tokens,
 # code bytes, message bytes.
 _ERROR = struct.Struct("<BBIQBIII")
@@ -103,7 +103,7 @@ assert _REQUEST.size == 122
 assert _IMAGE_SPAN.size == 40
 assert _READY.size == 21
 assert _START.size == 27
-assert _DONE.size == 62
+assert _DONE.size == 70
 assert _ERROR.size == 27
 assert _STATUS_JSON.size == 8
 assert _START_FAILED.size == 26
@@ -566,6 +566,11 @@ class DoneEvent:
     # engine's own: the SSD cache's quota, or memory a lone lane could not
     # grow past. It ends the response as its context would.
     bounded: bool = False
+    # Of the draft cycles, those that retained more tokens than a draft's
+    # block, which only a host chain proposes past, and those that retained a
+    # whole verify block, the most a cycle may (engine::SpeculativeCounts).
+    long_cycles: int = 0
+    full_cycles: int = 0
 
 
 class CapacityLimit(IntEnum):
@@ -1573,6 +1578,8 @@ def _decode_event(frame: Frame) -> EngineEvent:
             drafted,
             accepted,
             cycles,
+            long_cycles,
+            full_cycles,
             logit_count,
         ) = _DONE.unpack_from(payload)
         logits = _tail(
@@ -1606,9 +1613,17 @@ def _decode_event(frame: Frame) -> EngineEvent:
             accepted,
             cycles,
             bool(bounded),
+            long_cycles,
+            full_cycles,
         )
         # Each cycle verified at least one drafted token and accepted at most all.
-        if accepted > drafted or cycles > drafted or (drafted and not cycles):
+        if (
+            accepted > drafted
+            or cycles > drafted
+            or (drafted and not cycles)
+            or full_cycles > long_cycles
+            or long_cycles > cycles
+        ):
             _fatal(
                 IssueCode.INVALID_COUNT,
                 "done speculative counts are inconsistent",

@@ -291,6 +291,35 @@ class DiagnosticsTests(HarnessTestCase):
             "08:02:27 Done · input 168 · cached 0 · output 25 · 5.0 tok/cycle\n",
         )
 
+    def test_console_names_long_and_full_cycles(self):
+        # Of four cycles, two retained more than a draft's block and one a
+        # whole verify block; a request with no long cycle names none.
+        record = {
+            "outcome": "stop",
+            "prompt_tokens": 168,
+            "completion_tokens": 40,
+            "metrics": {
+                "cache": {"matched_tokens": 0},
+                "speculation": {
+                    "drafted_tokens": 60,
+                    "accepted_draft_tokens": 36,
+                    "cycles": 4,
+                    "long_cycles": 2,
+                    "full_cycles": 1,
+                },
+            },
+        }
+        with (
+            mock.patch.object(api.time, "strftime", return_value="08:02:27"),
+            mock.patch("sys.stdout", new_callable=io.StringIO) as output,
+        ):
+            printed(record)
+        self.assertEqual(
+            output.getvalue(),
+            "08:02:27 Done · input 168 · cached 0 · output 40 · 10.0 tok/cycle"
+            " · 2 long, 1 full of 4 cycles\n",
+        )
+
     def test_console_request_start(self):
         with (
             mock.patch.object(api.time, "strftime", return_value="19:03:32"),

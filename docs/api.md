@@ -506,7 +506,11 @@ they hold under concurrency. `metrics.speculation` carries them with the
 request's speculative `cycles`, the decode cycles in which its draft proposed
 tokens, and the Done line shows what the draft yields per cycle,
 `1 + accepted / cycles`; a request whose thinking budget ran out also took the
-end's tokens in its cycles.
+end's tokens in its cycles. Of those cycles, `long_cycles` retained more tokens
+than a draft's block of 8, which only a host chain proposes past (a prompt-lookup
+chain or a grammar's forced tokens), and `full_cycles` a whole verify block of
+16, the most a cycle may retain; the Done line names them where any cycle was
+long (`2 long, 1 full of 4 cycles`).
 
 ## Tool calls
 

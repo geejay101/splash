@@ -446,5 +446,7 @@ def metrics_dict(result):
             "drafted_tokens": result.drafted_tokens,
             "accepted_draft_tokens": result.accepted_draft_tokens,
             "cycles": result.draft_cycles,
+            "long_cycles": result.long_cycles,
+            "full_cycles": result.full_cycles,
         }
     return metrics

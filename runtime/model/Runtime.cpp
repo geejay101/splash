@@ -3643,6 +3643,7 @@ struct Runtime::Impl {
                          verified - std::min(verified, laneResult.endDrafts),
                          accepted - std::min(accepted, laneResult.endDrafts)});
       ModelStepResult &result = results.back();
+      result.retainedTokens = laneResult.retained;
       if (entry.generatedTokens < entry.maxNewTokens)
         emitTerminalAnchor(entry, result);
       if (laneResult.captureLengths.targetTokens <= nextLength) {

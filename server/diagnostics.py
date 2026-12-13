@@ -418,6 +418,15 @@ def print_request(record):
         # Each verified draft yields the tokens it accepted and one more.
         per_cycle = 1 + speculation["accepted_draft_tokens"] / speculation["cycles"]
         parts.append(f"{per_cycle:.1f} tok/cycle")
+        # Cycles past a draft's block of tokens, which only a lookup chain or
+        # a grammar's forced tokens reach, and those of a whole verify block,
+        # the most a cycle may retain.
+        if speculation.get("long_cycles"):
+            parts.append(
+                f"{speculation['long_cycles']} long, "
+                f"{speculation.get('full_cycles', 0)} full of "
+                f"{speculation['cycles']} cycles"
+            )
     # A request strict thinking held to its close of thinking, and one the
     # output limit ended inside its thinking, which /status counts.
     if record.get("strict_thinking"):

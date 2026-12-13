@@ -515,6 +515,10 @@ struct ModelStepResult final {
   // and emits it first. Reported so that the engine can send it to the client
   // now rather than with that cycle.
   std::optional<uint32_t> firstToken{};
+  // The tokens a decode cycle's lane retained, its anchor's and those of its
+  // verified path the target took (at most ExecutionLimits::
+  // targetVerifyRows); none for any other step.
+  uint32_t retainedTokens = 0;
 
   bool operator==(const ModelStepResult &) const = default;
 };
