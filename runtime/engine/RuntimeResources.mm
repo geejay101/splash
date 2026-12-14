@@ -432,6 +432,12 @@ void reportVerifyRows(model::VerifyRows rows, bool streamed) {
     logLine("Decode cycles verify the rows ",
             streamed ? "their cost line's floor passes" : "of the step their measured costs choose",
             " (--verify-rows auto): greedy and seeded outputs can differ from run to run.");
+  // The blocks this build was compiled with, and what a request's Done line
+  // counts of them (server/diagnostics.py: "N long, M full of K cycles").
+  logLine("Verify block: up to ", model::ExecutionLimits::targetVerifyRows, " rows a lane, a draft's block ",
+          model::ExecutionLimits::draftQueryRows, "; a Done line counts a cycle past ",
+          model::ExecutionLimits::draftQueryRows, " rows a lane as long and one of all ",
+          model::ExecutionLimits::targetVerifyRows, " as full.");
 }
 
 // Where the budget runs fewer requests at once than the lanes: how many,

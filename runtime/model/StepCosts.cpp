@@ -352,8 +352,9 @@ CostLine::CostLine(std::span<const std::vector<uint32_t>, kLanes> classes) {
 }
 
 double CostLine::seed(uint32_t lanes, uint32_t rows) {
-  if (!lanes || lanes > kLanes || rows < lanes || rows > lanes * kBlockRows)
+  if (!lanes || lanes > kLanes || rows < lanes || rows > lanes * kLaneRows)
     throw std::invalid_argument("invalid cost line rows");
+  // Past a draft's block a lane the shape goes on along its last knots' line.
   const double perLane = double(rows) / lanes;
   const std::array<double, 4> knots{1.0, 2.0, 4.0, 8.0};
   const std::array<double, 4> &shape = kSeed[lanes - 1];
@@ -423,14 +424,24 @@ StepCosts::Choice CostLine::choose(std::span<const std::span<const float>> chanc
   if (!(floor > 0.0F))
     return choice;
   // The lanes' anchors and their chances the floor passes, no more of a lane
-  // than the block gives it, or a draft's block of rows in all where they
-  // are fewer, and the last rows of the class that holds them.
-  uint32_t passed = 0;
+  // than it holds, or a draft's block of rows in all where they are fewer;
+  // the wide cap where a lane passes more than a draft's block, its step's
+  // rows then each lane's holds to that cap; and the last rows of the class
+  // that holds them.
+  uint32_t passed = 0, widest = 0;
   for (uint32_t lane = 0; lane < lanes; ++lane) {
     const auto above = std::ranges::count_if(chances[lane], [&](float chance) { return chance >= floor; });
-    passed += std::min({1 + static_cast<uint32_t>(above), holds[lane], kBlockRows});
+    const uint32_t rows = std::min({1 + static_cast<uint32_t>(above), holds[lane], kLaneRows});
+    passed += rows;
+    widest = std::max(widest, rows);
   }
   passed = std::max(passed, kBlockRows);
+  if (widest > kBlockRows) {
+    choice.step.laneCap = kLaneRows;
+    choice.step.rows = 0;
+    for (const uint32_t held : holds)
+      choice.step.rows += std::min(held, kLaneRows);
+  }
   if (const auto next = std::ranges::upper_bound(classes_[lanes - 1], passed); next != classes_[lanes - 1].end())
     choice.step.rows = std::min(choice.step.rows, *next - 1);
   return choice;
@@ -438,7 +449,7 @@ StepCosts::Choice CostLine::choose(std::span<const std::span<const float>> chanc
 
 void CostLine::observe(uint32_t lanes, bool constrained, uint32_t rows, uint32_t tokens, double milliseconds) {
   static_cast<void>(table(lanes, constrained));
-  if (rows < lanes || rows > lanes * kBlockRows || tokens < lanes || tokens > rows || !std::isfinite(milliseconds) ||
+  if (rows < lanes || rows > lanes * kLaneRows || tokens < lanes || tokens > rows || !std::isfinite(milliseconds) ||
       milliseconds <= 0.0)
     throw std::invalid_argument("invalid cost line cycle");
   const size_t policy = constrained ? 1 : 0;

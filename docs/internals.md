@@ -698,17 +698,31 @@ makes a row at that position, bit for bit (`rope-tables`), so a tree row off
 its lane's first chain rotates at its own position; the cycle's start builds
 the draft's rows alone.
 
-A lane's verify block holds up to 16 rows (`SPLASH_TARGET_VERIFY_ROWS`): its
+A lane's verify block holds up to 32 rows (`SPLASH_TARGET_VERIFY_ROWS`): its
 anchor and the rows proposed after it, a tree, each row's place in it (its
 ancestors, parent and depth, `metal/abi/VerifyTree.h`) one entry per packed
-row, as many as the cycle's step gives the lane (above). What
-a cycle may hold follows the block's 16 rows: the KV it writes past the context
-(`SPLASH_SPECULATIVE_SCRATCH_TOKENS`, 15), the KV the engine holds for a lane's
+row, as many as the cycle's step gives the lane (above). Only a host chain
+(a prompt-lookup chain or a grammar's forced tokens) reaches deeper than a
+draft's eight positions: Qwen4-35B-A3B over a 14 GB expert store copied a 3K-token file
+at 29.6 tokens a cycle with 32 rows a lane, 2.1 times as fast as with 16. What
+a cycle may hold follows the block's 32 rows: the KV it writes past the context
+(`SPLASH_SPECULATIVE_SCRATCH_TOKENS`, 31), the KV the engine holds for a lane's
 cycle and its reply captures, a block-sparse target's verify rows
-(`SparseKvShape::verifyRows`), and the decode arena: a step's 64 packed rows,
-which `DecodeArena::rows` views by a lane's `ops::LaneRows`, and the MoE plan of
-every step of 1 to 64 rows (`ExecutionPlans::moeWorkspace`), past 32 rows on
-32-row expert tiles (the 35B's: 5.2 MiB). The
+(`SparseKvShape::verifyRows`), and the decode arena's buffers of a lane (its
+GDN tape, attention workspace and logits). A step holds a verify block, or
+16 rows a lane where they are more, at most 128 (`ExecutionLimits::stepRows`:
+32 rows at one or two lanes, 48 at three, 64 at four, 128 at eight): from two
+lanes on, fewer than every lane's whole block, as such a step is rare and its
+arena large (Qwen3.8-27B's decode arena takes 655 MB on an M5 at four lanes,
+where steps of 128 rows would take 734 and 1.8.1's blocks of 16 took 425).
+Those are the decode arena's packed rows, which `DecodeArena::rows`
+views by a lane's `ops::LaneRows`, and the MoE plan of every step of 1 to
+that many rows (`ExecutionPlans::moeWorkspace`), past 32 rows on 32-row
+expert tiles (the 35B's at four lanes: 5.2 MiB). A tensor of a row a packed
+row holds the step's rows in whole verify blocks, half a block past them at
+an odd count of lanes (`decodeTensorLanes`), and a block-sparse target's
+block lists take the tiles of each lane's whole block however few rows the
+step leaves it (`Qwen4Steps.cpp`, `kLaneTiles`). The
 GDN decode (`verify_gdn_fused`) reads each lane's block from the device
 (`SplashLaneRows`) and its rows' tree. A chain's rows run the sequential
 delta-rule scan; a tree's rows each read the state before the block along
@@ -717,13 +731,19 @@ S z + the sum of each path row's value times its coefficient), with no state
 per row, and every row's convolution reads its path's tokens. Every row goes
 to the lane's tape, and the lane's next step folds the path it accepted, a
 row mask, into the state. Its kernels hold eight rows of a lane's block and of
-its pending path (`SPLASH_GDN_NARROW_ROWS`), or sixteen (`_r16`) for a step
-whose lanes may hold more (`ops::verifyLaneCap`) or one of whose lanes has a
-pending path of more, as a step of eight rows a lane after one of sixteen may
-(`ops::GDN::addDecode`); a pending path of at most eight rows runs on the
-8-row kernels whichever of its block's sixteen rows it holds. Over a layer's
-8-row chains the 16-row kernels took 13-19% longer (DRAM-cold, an M6), for
-their threadgroup memory. Attention
+its pending path (`SPLASH_GDN_NARROW_ROWS`), sixteen (`_r16`,
+`SPLASH_GDN_WIDE_ROWS`) or 32 (`_r32`) for a step whose lanes may hold more
+(`ops::verifyLaneCap`) or one of whose lanes has a pending path of more, as a
+step of eight rows a lane after one of sixteen may (`ops::GDN::addDecode`); a
+pending path of at most eight rows runs on the 8-row kernels whichever of its
+block's rows it holds. Over a layer's 8-row chains the 16-row kernels took
+13-19% longer (DRAM-cold, an M6), for their threadgroup memory. The 32-row
+kernels are lean (`gdn_lean_rows`): their whole layout would take 53,760
+bytes of threadgroup memory at a 128-dimension head, past the 32 KiB a
+threadgroup may, so they fold the pending path's rows from the lane's tape
+and leave the recurrent output rows in the hidden rows, which the gate reads
+back, in the same arithmetic as the 16-row kernels and so with the same bits.
+Attention
 stores a block's K/V at the slots of its rows, so that siblings never
 collide, and attends a tree row (`SplashAttentionParams::trees`, the dense and
 the sparse splits alike) to its position's window of the history (the
@@ -2817,7 +2837,8 @@ count as memory on its way back. `/status` counts the releases that freed what
 they were for and their pages (`kv_spill.releases`, `released_pages`).
 
 **Hot block cache** (`HotBlocksPool`, `runtime/model/ModelPools.hpp`). The
-floor, 8,192 slots a layer for each decoding lane that holds one and 4,096 more,
+floor, 16,384 slots a layer (a verify block's 32 rows of 512 blocks) for each
+decoding lane that holds one and 4,096 more,
 in whole extents, is taken all or none as a lane holding Index pages decodes
 (`KvBlockCache::reserveLane`). The cache grows toward `--sparse-kv-memory` only
 while a lane holds a floor, and is a rebuilt cache while no lane reads above the

@@ -80,6 +80,8 @@ constexpr uint32_t kTileRows = SPLASH_ATTENTION_TILE_ROWS;
 constexpr uint32_t kSlotBlocks = (SPLASH_TARGET_VERIFY_ROWS + 2 * BLOCK_INDEXER_BLOCK - 2) / BLOCK_INDEXER_BLOCK;
 constexpr uint32_t kTailBlocks = kSlotBlocks > kTileRows ? kSlotBlocks : kTileRows;
 uint32_t listStride(const QwenTargetGeometry &g) { return kTileRows * g.indexerTopBlocks + kTailBlocks; }
+// The tiles of a lane's whole verify block.
+constexpr uint32_t kLaneTiles = (SPLASH_TARGET_VERIFY_ROWS + kTileRows - 1) / kTileRows;
 
 // The tokens before a lane's verify rows that its rows' n-grams reach.
 uint32_t priorCount(const QwenTargetGeometry &g) { return g.pleNgram - 1; }
@@ -131,12 +133,16 @@ std::vector<Tensor> tensors(const QwenTargetGeometry &g, uint64_t pleRowBytes, b
       {&Qwen4Scratch::qsaKeys, keyRowBytes(decode), keyFixedBytes(g, decode), false},
       {&Qwen4Scratch::qsaScores, 0, bytesFor<float>(uint64_t{scoreRows} * scoreStride(g)), false},
       {&Qwen4Scratch::qsaMask, bytesFor<uint32_t>(maskWords(g)), 0, false},
-      // A list of listStride entries per tile of rows, and a word per row
-      // for the lists' counts: a step's rows fill whole tiles but the last of
-      // each of its sequences (at most one a lane), which may hold fewer.
-      {&Qwen4Scratch::qsaLists, bytesFor<uint32_t>((listStride(g) + kTileRows - 1) / kTileRows),
-       bytesFor<uint32_t>(uint64_t{g.lanes} * listStride(g)), false},
-      {&Qwen4Scratch::qsaListCounts, bytesFor<uint32_t>(1), bytesFor<uint32_t>(g.lanes), false},
+      // A list of listStride entries per tile of rows, and a word per list
+      // for its count: a prefill chunk's rows fill whole tiles but the last
+      // of each of its sequences (at most one a lane), which may hold fewer;
+      // a decode step's lanes each take the tiles of a whole verify block,
+      // the lane cap's (Qwen4ExpTarget::addDecodeQsa), however few rows
+      // the step's cap leaves them (ExecutionLimits::stepRows).
+      {&Qwen4Scratch::qsaLists, decode ? 0 : bytesFor<uint32_t>((listStride(g) + kTileRows - 1) / kTileRows),
+       bytesFor<uint32_t>(uint64_t{g.lanes} * (decode ? kLaneTiles : 1) * listStride(g)), false},
+      {&Qwen4Scratch::qsaListCounts, decode ? 0 : bytesFor<uint32_t>(1),
+       bytesFor<uint32_t>(uint64_t{g.lanes} * (decode ? kLaneTiles : 1)), false},
   };
   // A decode step's block keys of every attention layer and each row's mask
   // of its lane's rows it attends (ops::BlockIndexer::addTreeSelect).

@@ -5079,7 +5079,9 @@ WarmupStepResult Runtime::warmupDecodeBatch(uint32_t width) {
   // replay follows a lane's end.
   const bool first = !std::exchange(impl_->warmedUp, true);
   const bool checking = first && impl_->stepCosts && impl_->stepCosts->measured(width);
-  const uint32_t lanePages = checking ? StepCosts::lanePages(StepCosts::kReplays) : 1;
+  // A lane's prompt row and a verify block of rows past it (StepCosts::lanePages
+  // of no points), or the check's replays besides.
+  const uint32_t lanePages = StepCosts::lanePages(checking ? StepCosts::kReplays : 0);
   double wallSeconds = 0.0;
   std::vector<WarmupLaneResult> lanes;
   std::array<WarmupPages, ExecutionLimits::maximumBatchWidth> pages;
@@ -5286,8 +5288,11 @@ WarmupStepResult Runtime::warmupCompositeStateRestore() {
   beginColdRequest(request, 0);
   try {
     // Deliberately non-contiguous physical ids exercise page-table lookup.
+    // They hold the prompt and a verify block of rows past it.
+    constexpr std::array<uint32_t, 4> blocks{12u, 10u, 11u, 13u};
+    static_assert(blocks.size() * kv::kPageTokens >= promptTokens + kDecodeRows);
     WarmupPages pages;
-    for (const uint32_t block : {12u, 10u, 11u})
+    for (const uint32_t block : blocks)
       pages.add(block, impl_->kvPages.layout().blockPages());
     requireRunwayPages(impl_->kvPages, pages, impl_->geometry.target.lanes);
     BatchPlan plan{.kind = WorkKind::Prefill,

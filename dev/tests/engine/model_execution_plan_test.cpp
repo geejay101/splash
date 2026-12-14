@@ -452,7 +452,7 @@ void checkLaneScratch(const model::LoadedModel &loaded) {
 // and the 122B's plans take 32-row expert tiles, whose 274 tiles at 64 rows a
 // bound of four lanes of 8 rows did not hold.
 void checkDecodeStepMoe(const model::LoadedModel &loaded) {
-  for (const auto &[lanes, stepRows] : {std::pair{4U, 64U}, {8U, 128U}})
+  for (const auto &[lanes, stepRows] : {std::pair{4U, model::ExecutionLimits::stepRows(4)}, {8U, 128U}})
   for (uint32_t family : {9U, 10U, 11U}) {
     const auto geometry = model::RuntimeGeometry::from(loaded, kv::Format::Int8, ops::GdnStateFormat::Float32,
                                                        model::StreamedParts::loaded(loaded), lanes);
@@ -493,7 +493,11 @@ void checkDecodeStepRows(const model::LoadedModel &loaded) {
                                                          lanes);
       const uint32_t rows = model::ExecutionLimits::stepRows(lanes);
       const uint32_t held = model::decodeTargetRows(geometry, plans).rows;
-      require(held == model::decodeTensorLanes(model::DecodeTensor::CapturedTargetHidden, lanes) * model::kDecodeRows &&
+      // The row tensors' whole shares of a verify block hold the step's rows:
+      // all of them at a verify block of 16 rows, half a share more at 32 for
+      // an odd count of lanes (48 rows of three lanes in two shares).
+      const uint32_t shares = model::decodeTensorLanes(model::DecodeTensor::CapturedTargetHidden, lanes);
+      require(held <= shares * model::kDecodeRows && held + model::kDecodeRows > shares * model::kDecodeRows &&
                   (lanes > 4 || held == rows),
               "a decode step of " + std::to_string(lanes) + " lanes holds other rows than its verify blocks'");
       uint32_t storage = 0;
@@ -587,7 +591,12 @@ void checkDecodeArenaPages(const model::LoadedModel &loaded) {
 // rows to a verify block a lane (ExecutionLimits::stepRows); a runtime of more
 // lanes than a step holds is refused.
 //
-// A default runtime's arenas are pinned to the byte: `decode`, Apple9's and
+// A default runtime's arenas are pinned to the byte, at a verify block of 32
+// rows: four lanes' steps hold 64 rows, as at 16 (ExecutionLimits::stepRows),
+// but each lane's GDN tape, attention workspace and logits hold its whole
+// block, which takes the decode arena 54% past its size at 16 (655 MB
+// against 425 MB on Qwen3.8-27B on Apple10; 734 MB with steps of 128 rows);
+// Flash-Next's prefill arena holds 16 KiB more and Inkling-2-Mini's 2.4 MB. `decode`, Apple9's and
 // Apple10's (Apple11 plans as Apple10), and `prefill`, Apple9's, Apple10's
 // and Apple11's, are what model::plannedDecodeBytes and plannedPrefillBytes
 // give a runtime of four lanes on 20 cores, which the planning of more lanes
@@ -729,7 +738,9 @@ void checkShardedSelectionScratch() {
     return bytes;
   };
   const model::LoadedModel flash = loadedModel<model::Qwen4ExpWeights>();
-  require(scratch(flash, 4) == 8'404'992 && scratch(flash, 8) == 16'793'600,
+  // Four lanes' steps of 64 rows, eight lanes' of 128 (ExecutionLimits::stepRows).
+  const uint64_t four = model::ExecutionLimits::stepRows(4) == 128 ? 16'793'600 : 8'404'992;
+  require(scratch(flash, 4) == four && scratch(flash, 8) == 16'793'600,
           "Flash-Next's sharded selection scratch is not 131,104 B a decode row (" +
               std::to_string(scratch(flash, 4)) + " and " + std::to_string(scratch(flash, 8)) + " bytes)");
   require(scratch(loadedModel<model::Qwen3_6MoeWeights>(), 4) == 0,
@@ -779,8 +790,8 @@ void checkIndexTables() {
 // A runtime whose K/V spills (one given the readers of spilled K/V,
 // model::RuntimeContext) runs its prefill commands as groups, which read an
 // attention layer's spilled history once each, and its decode arena holds
-// where its verify's listed blocks are: a lane's list, a verify block's 16
-// rows of 512 blocks and the block of each row's tail. The K/V of a target
+// where its verify's listed blocks are: a lane's list, a verify block's rows
+// of 512 blocks and the block of each row's tail. The K/V of a target
 // without a block index cannot spill.
 void checkSpilledKvGeometry() {
   const auto flash = loadedModel<model::Qwen4ExpWeights>();
@@ -791,7 +802,8 @@ void checkSpilledKvGeometry() {
               spilled.prefillChunks == model::kPrefillGroupChunks && spilled.spilledKv == test::sparseKvShape(),
           "a runtime's prefill groups do not follow whether its K/V spills");
   require(!decodeBytes(resident, model::DecodeTensor::Locations) &&
-              decodeBytes(spilled, model::DecodeTensor::Locations) == uint64_t{16} * (512 + 1) * sizeof(uint32_t),
+              decodeBytes(spilled, model::DecodeTensor::Locations) ==
+                  uint64_t{model::ExecutionLimits::targetVerifyRows} * (512 + 1) * sizeof(uint32_t),
           "a runtime's decode arena does not hold its spilled blocks' locations exactly when its K/V spills");
   for (const model::LoadedModel &loaded :
        {loadedModel<model::Qwen3_8Weights>(), loadedModel<model::Qwen3_6MoeWeights>()})
@@ -1128,14 +1140,14 @@ int main() {
     checkLaneScratch(loadedModel<model::Qwen3_6MoeWeights>(model::kQwen3_5_122BLayout, test::qwen3_5_122BDraft()));
     // Decode arenas: a layer's transient tensors share one region by phase (TargetArena), and the draft
     // selector's partial ids and values are sized for its most shards (32), two buffers of four lanes' 28 positions.
-    checkArenasHoldTheirLanes("Qwen3.8-27B", loadedModel<model::Qwen3_8Weights>(), {443'416'576, 424'689'664},
+    checkArenasHoldTheirLanes("Qwen3.8-27B", loadedModel<model::Qwen3_8Weights>(), {673'710'080, 654'983'168},
                               {517'390'336, 498'663'424, 498'663'424});
-    checkArenasHoldTheirLanes("Qwen3.6-35B-A3B", loadedModel<model::Qwen3_6MoeWeights>(), {270'221'312, 263'602'176},
+    checkArenasHoldTheirLanes("Qwen3.6-35B-A3B", loadedModel<model::Qwen3_6MoeWeights>(), {383'090'688, 376'471'552},
                               {320'421'888, 307'544'064, 307'380'224});
     checkArenasHoldTheirLanes("Qwen3.8-Flash-Next", loadedModel<model::Qwen4ExpWeights>(),
-                              {405'078'016, 397'148'160}, {815'497'216, 799'113'216, 799'113'216});
+                              {578'371'584, 570'441'728}, {815'513'600, 799'129'600, 799'129'600});
     checkArenasHoldTheirLanes("Inkling-2-Mini", loadedModel<model::Inkling2LoopWeights>(),
-                              {183'189'504, 179'863'552}, {598'278'144, 590'446'592, 590'233'600});
+                              {184'827'904, 181'501'952}, {600'637'440, 592'805'888, 592'592'896});
     checkShardedSelectionScratch();
     checkTargetArenaTransientAliasing("Qwen3.8-27B", loadedModel<model::Qwen3_8Weights>());
     checkTargetArenaTransientAliasing("Qwen3.6-35B-A3B", loadedModel<model::Qwen3_6MoeWeights>());

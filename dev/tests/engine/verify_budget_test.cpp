@@ -329,30 +329,32 @@ void invalidInputs() {
 
 // The most expected tokens past the anchors of any assignment of at most e
 // rows to the lanes, for every e, each lane's a prefix of its curve and at
-// most cap - 1 rows, by brute force.
+// most cap - 1 rows: over the lanes one at a time, the best of every total
+// with each prefix of the next lane's curve (every assignment, without
+// enumerating them, whose count a verify block of 32 rows over eight lanes
+// puts past any run).
 std::vector<double> bestAssignments(const std::vector<std::vector<float>> &curves, uint32_t cap) {
   const size_t lanes = curves.size();
-  std::vector<uint32_t> taken(lanes, 0);
-  std::vector<double> best(lanes * cap + 1, 0.0);
-  for (bool more = true; more;) {
-    uint32_t total = 0;
-    double expected = 0.0;
-    for (size_t lane = 0; lane < lanes; ++lane) {
-      total += taken[lane];
-      for (uint32_t row = 0; row < taken[lane]; ++row)
-        expected += curves[lane][row];
-    }
-    best[total] = std::max(best[total], expected);
-    more = false;
-    for (size_t lane = 0; lane < lanes && !more; ++lane) {
-      if (taken[lane] < std::min<size_t>(curves[lane].size(), cap - 1)) {
-        ++taken[lane];
-        more = true;
-      } else {
-        taken[lane] = 0;
+  constexpr double kNone = -1.0;
+  std::vector<double> best(lanes * cap + 1, kNone);
+  best[0] = 0.0;
+  for (const std::vector<float> &curve : curves) {
+    std::vector<double> next(best.size(), kNone);
+    const size_t most = std::min<size_t>(curve.size(), cap - 1);
+    for (size_t total = 0; total < best.size(); ++total) {
+      if (best[total] == kNone)
+        continue;
+      double expected = best[total];
+      for (size_t taken = 0; taken <= most && total + taken < best.size(); ++taken) {
+        if (taken)
+          expected += curve[taken - 1];
+        next[total + taken] = std::max(next[total + taken], expected);
       }
     }
+    best = std::move(next);
   }
+  for (double &value : best)
+    value = std::max(value, 0.0);
   for (size_t extra = 1; extra < best.size(); ++extra)
     best[extra] = std::max(best[extra], best[extra - 1]);
   return best;
@@ -390,10 +392,15 @@ void risingPoints() {
     uint32_t first, last, cap;
     bool rises;
   };
+  // Two lanes of a verify block each reach every class to 64 rows.
+  static_assert(StepCosts::kWideCap == 32, "two lanes' verify blocks");
+  constexpr uint32_t W = StepCosts::kWideCap;
   const std::vector<Expected> rising{{3, 3, 8, false},   {4, 8, 8, true},   {9, 9, 8, false},  {10, 16, 8, true},
-                                     {16, 16, 16, false}, {17, 17, 16, false}, {18, 24, 16, true}, {25, 25, 16, false},
-                                     {26, 32, 16, true}},
-      dense{{3, 8, 8, false}, {9, 16, 8, false}, {16, 16, 16, false}, {17, 24, 16, false}, {25, 32, 16, false}};
+                                     {16, 16, W, false}, {17, 17, W, false}, {18, 24, W, true}, {25, 25, W, false},
+                                     {26, 32, W, true},  {33, 33, W, false}, {34, 48, W, true}, {49, 49, W, false},
+                                     {50, 64, W, true}},
+      dense{{3, 8, 8, false},   {9, 16, 8, false},  {16, 16, W, false}, {17, 24, W, false},
+            {25, 32, W, false}, {33, 48, W, false}, {49, 64, W, false}};
   for (const auto &[rises, expected] : {std::pair{true, rising}, std::pair{false, dense}}) {
     const StepCosts costs(kClasses, 64, rises);
     const std::span<const StepCosts::Point> points = costs.points(2);
@@ -560,7 +567,7 @@ void choiceOverTheTable() {
   // Two lanes, one copying (15 certain chances) beside one of none, where
   // 9-16 rows cost what 3-8 do and the wide cap adds 1%: the wide cap's 16
   // rows take its copy, which a cap of eight rows a lane would stop at 9.
-  const std::vector<std::vector<float>> copying{std::vector<float>(kBlock - 1, 1.0F), {}};
+  const std::vector<std::vector<float>> copying{std::vector<float>(2 * kNarrow - 1, 1.0F), {}};
   const StepCosts flat = measuredTable(kClasses, 64, false, [](uint32_t, const StepCosts::Point &p) {
     return (p.last <= 16 ? 10.0 : 20.0) * (p.cap == kBlock && p.last == 16 ? 1.01 : 1.0);
   });
@@ -580,13 +587,13 @@ void choiceOverTheTable() {
   require(flat.choose(spansOf(two)).step.rows == 3, "rows of no chance were taken at no gain");
   // One lane whose thinking end forces five tokens, four certain rows past
   // its anchor, over classes 1-2, 3-8 and 9-16 that cost 9, 10, 12, 30, 33
-  // and 45 ms at 1, 2, 3, 8, 9 and 16 rows: where the classes rise, a step of
+  // and 45 ms at 1, 2, 3, 8, 9 and 16 rows (and more past them): where the classes rise, a step of
   // five rows costs the line from 3 rows to 8, 19.2 ms, and takes the end
   // whole; at a class's last rows alone it would cost 30 ms and lose to two
   // rows. A dense table prices it at its class's end.
   const auto end = [](uint32_t lanes, const StepCosts::Point &p) {
     return lanes > 1 ? 10.0 + p.last
-                     : std::map<uint32_t, double>{{1, 9.0}, {2, 10.0}, {3, 12.0}, {8, 30.0}, {9, 33.0}, {16, 45.0}}.at(
+                     : std::map<uint32_t, double>{{1, 9.0}, {2, 10.0}, {3, 12.0}, {8, 30.0}, {9, 33.0}, {16, 45.0}, {17, 48.0}, {24, 60.0}, {25, 63.0}, {32, 75.0}}.at(
                            p.last);
   };
   const std::vector<std::vector<float>> forcedEnd{std::vector<float>(4, 1.0F)};
@@ -595,7 +602,7 @@ void choiceOverTheTable() {
           "a thinking end's four certain rows over rising classes took " + std::to_string(rose.step.rows) +
               " rows at " + std::to_string(rose.milliseconds) + " ms");
   const StepCosts::Choice flatEnd = measuredTable(kClasses, 64, false, [](uint32_t lanes, const StepCosts::Point &p) {
-    return lanes > 1 ? 10.0 + p.last : std::map<uint32_t, double>{{2, 10.0}, {8, 30.0}, {16, 45.0}}.at(p.last);
+    return lanes > 1 ? 10.0 + p.last : std::map<uint32_t, double>{{2, 10.0}, {8, 30.0}, {16, 45.0}, {24, 60.0}, {32, 75.0}}.at(p.last);
   }).choose(spansOf(forcedEnd));
   require(flatEnd.step.rows == 2 && flatEnd.milliseconds == 10.0,
           "a dense class did not price a step inside it at its end");
@@ -606,7 +613,7 @@ void choiceOverTheTable() {
   const StepCosts stepped = measuredTable(kClasses, 64, false, [](uint32_t, const StepCosts::Point &p) {
     return p.last <= 8 ? 40.0 : p.last <= 16 ? (p.cap == kBlock ? 55.0 : 50.0) : p.last <= 24 ? 80.0 : 85.0;
   });
-  const std::vector<float> forced(kBlock - 1, 1.0F), first(kNarrow - 1, 1.0F);
+  const std::vector<float> forced(2 * kNarrow - 1, 1.0F), first(kNarrow - 1, 1.0F);
   for (const std::vector<std::vector<float>> &order : {std::vector{forced, first}, std::vector{first, forced}}) {
     const StepCosts::Choice even = stepped.choose(spansOf(order));
     require(even.step.rows == 16 && even.step.laneCap == kNarrow && even.milliseconds == 50.0,
@@ -664,7 +671,7 @@ void contextPerPass() {
   StepCosts costs = table();
   // One lane whose rows past 8 expect 2.2 tokens more: 10.2 tokens in 12 ms
   // beat 8 in 10 at no history.
-  std::vector<float> curve(StepCosts::kWideCap - 1, 0.0F);
+  std::vector<float> curve(2 * StepCosts::kNarrowCap - 1, 0.0F);
   for (size_t row = 0; row < curve.size(); ++row)
     curve[row] = row < 7 ? 1.0F : 0.275F;
   const std::vector<std::vector<float>> lane{curve};
@@ -926,10 +933,12 @@ void costLineFitsTheSamples() {
 // the lanes' chances. Else the floor is its line's, the seed's before a
 // sample, and the step's rows the last of the class that holds the lanes'
 // anchors and their chances at least the floor (a chance at the floor
-// passes, one under it does not), no more of a lane's than a draft's block
+// passes, one under it does not), no more of a lane's than a verify block
 // nor than it holds, or a draft's block of rows in all where they are fewer
-// (one lane's step is a draft's block whatever its chances), and the step no
-// more than a draft's block a lane. The
+// (one lane's step is at least a draft's block whatever its chances), and the
+// step no more than a draft's block a lane at the narrow cap, or, where a
+// lane passes more than a draft's block, a verify block a lane at the wide
+// cap, no more than each lane holds. The
 // choice weighs no expected tokens and no cost. A cycle counts at most twice
 // the larger of its line's price and the mean: a stall moves the line as a
 // cycle of that time does.
@@ -938,19 +947,33 @@ void costLineChoosesItsSteps() {
   // The last rows of the class of a step of `rows` rows.
   const auto classEnd = [](uint32_t rows) {
     const auto next = std::upper_bound(std::begin(kStreamedClasses), std::end(kStreamedClasses), rows);
-    return next == std::end(kStreamedClasses) ? CostLine::kLanes * kNarrow : *next - 1;
+    return next == std::end(kStreamedClasses) ? CostLine::kLanes * CostLine::kLaneRows : *next - 1;
   };
-  // The step of `chances` at `floor`, for lanes holding `holds`.
-  const auto stepOf = [&](const std::vector<std::vector<float>> &chances, const std::vector<uint32_t> &holds,
-                          float floor) {
-    uint32_t passed = 0;
+  // The step's rows and lane cap of `chances` at `floor`, for lanes holding
+  // `holds`.
+  const auto capOf = [&](const std::vector<std::vector<float>> &chances, const std::vector<uint32_t> &holds,
+                         float floor) {
     for (size_t lane = 0; lane < chances.size(); ++lane) {
       uint32_t rows = 1;
       for (const float chance : chances[lane])
         rows += chance >= floor;
-      passed += std::min({rows, holds[lane], kNarrow});
+      if (std::min(rows, holds[lane]) > kNarrow)
+        return StepCosts::kWideCap;
     }
-    return std::min(classEnd(std::max(passed, kNarrow)), StepCosts::block(holds).rows);
+    return kNarrow;
+  };
+  const auto stepOf = [&](const std::vector<std::vector<float>> &chances, const std::vector<uint32_t> &holds,
+                          float floor) {
+    const uint32_t cap = capOf(chances, holds, floor);
+    uint32_t passed = 0, most = 0;
+    for (size_t lane = 0; lane < chances.size(); ++lane) {
+      uint32_t rows = 1;
+      for (const float chance : chances[lane])
+        rows += chance >= floor;
+      passed += std::min({rows, holds[lane], CostLine::kLaneRows});
+      most += std::min(holds[lane], cap);
+    }
+    return std::min(classEnd(std::max(passed, kNarrow)), most);
   };
   for (uint32_t lanes = 1; lanes <= CostLine::kLanes; ++lanes) {
     const std::string label = std::to_string(lanes) + " lanes: ";
@@ -966,13 +989,15 @@ void costLineChoosesItsSteps() {
     const splash::ops::StepRows block = StepCosts::block(holds);
     const std::vector<std::vector<float>> none(lanes);
     CostLine costs(kStreamedClasses);
-    // Before a sample, at the seed's floor: certain chances take a draft's
-    // block a lane, and chances of 0.05 or none a draft's block of rows.
+    // Before a sample, at the seed's floor: certain chances take the rows of
+    // their class, a verify block a lane at most, and chances of 0.05 or none
+    // a draft's block of rows.
     const auto seedFloor = static_cast<float>(costs.floor(lanes, false));
-    for (const auto &[chances, rows] :
-         {std::pair{curves(1.0F), block.rows}, std::pair{curves(0.05F), kNarrow}, std::pair{none, kNarrow}}) {
+    for (const auto &chances : {curves(1.0F), curves(0.05F), none}) {
+      const uint32_t rows = stepOf(chances, holds, seedFloor);
       const StepCosts::Choice first = costs.choose(spansOf(chances), holds, false);
-      require(first.step.lanes == lanes && first.step.rows == rows && first.step.laneCap == kNarrow &&
+      require(first.step.lanes == lanes && first.step.rows == rows &&
+                  first.step.laneCap == capOf(chances, holds, seedFloor) &&
                   first.floor == seedFloor && seedFloor > 0.05F && first.expected == 0.0 && first.milliseconds == 0.0,
               label + "before a sample the step is " + std::to_string(first.step.rows) + " rows at a floor of " +
                   std::to_string(first.floor) + ", not the " + std::to_string(rows) + " its seed's floor passes");
@@ -1012,11 +1037,14 @@ void costLineChoosesItsSteps() {
               label + "a chance under the floor and one at it gave " + std::to_string(below.step.rows) + " and " +
                   std::to_string(atFloor.step.rows) + " rows, not a draft's block and the last of the class past it");
     }
-    // Certain chances past a verify block's rows: a draft's block a lane, no
-    // more than each lane holds.
+    // Certain chances past a verify block's rows: the rows of their class, a
+    // verify block a lane at most and no more than each lane holds, at the
+    // wide cap.
     const std::vector<std::vector<float>> wide(lanes, std::vector<float>(StepCosts::kWideCap - 1, 1.0F));
-    require(costs.choose(spansOf(wide), holds, false).step.rows == block.rows,
-            label + "certain chances did not take a draft's block a lane, no more than each lane holds");
+    const StepCosts::Choice certain = costs.choose(spansOf(wide), holds, false);
+    require(certain.step.rows == stepOf(wide, holds, floor) && certain.step.rows > block.rows &&
+                certain.step.laneCap == StepCosts::kWideCap,
+            label + "certain chances did not take a verify block a lane at the wide cap, within their class");
     // Every step the chances fill, drawn at random among lanes that hold 1
     // to a verify block's rows.
     std::mt19937_64 random(0xf100 + lanes);
@@ -1034,10 +1062,10 @@ void costLineChoosesItsSteps() {
       }
       const StepCosts::Choice got = costs.choose(spansOf(chances), held, false);
       require(got.step.lanes == lanes && got.step.rows == stepOf(chances, held, floor) &&
-                  got.step.laneCap == kNarrow && got.floor == floor,
+                  got.step.laneCap == capOf(chances, held, floor) && got.floor == floor,
               label + "trial " + std::to_string(trial) + ": the step is " + std::to_string(got.step.rows) +
                   " rows, not the " + std::to_string(stepOf(chances, held, floor)) +
-                  " that end the class of the rows its floor passes, within a draft's block a lane");
+                  " that end the class of the rows its floor passes, within its cap a lane");
     }
     // Every 32nd cycle explores: the 31st observed cycle's next step is the
     // block at no floor, whatever the chances; the constrained cycles count
@@ -1085,9 +1113,11 @@ void stepsOfNoCost() {
   require(all.lanes == 4 && all.rows == 3 + 8 + 1 + 8 && all.laneCap == StepCosts::kNarrowCap,
           "a step of --verify-rows all took " + std::to_string(all.rows) + " rows, not a draft's block a lane held");
   for (const auto &[lanes, rows, cap, expected] :
-       {std::tuple{2U, 16U, std::optional<uint32_t>(StepCosts::kWideCap), splash::ops::StepRows{2, 16, 16}},
+       {std::tuple{2U, 16U, std::optional<uint32_t>(StepCosts::kWideCap),
+                   splash::ops::StepRows{2, 16, StepCosts::kWideCap}},
         std::tuple{2U, 16U, std::optional<uint32_t>(), splash::ops::StepRows{2, 16, 8}},
-        std::tuple{2U, 40U, std::optional<uint32_t>(), splash::ops::StepRows{2, 32, 16}},
+        std::tuple{2U, 80U, std::optional<uint32_t>(),
+                   splash::ops::StepRows{2, 2 * StepCosts::kWideCap, StepCosts::kWideCap}},
         std::tuple{3U, 1U, std::optional<uint32_t>(), splash::ops::StepRows{3, 3, 8}},
         std::tuple{4U, 40U, std::optional<uint32_t>(StepCosts::kNarrowCap), splash::ops::StepRows{4, 32, 8}}}) {
     const splash::ops::StepRows got = StepCosts::forced(lanes, rows, cap);
@@ -1112,11 +1142,15 @@ void invalidSteps() {
   // The startup runway of a runtime's lanes holds each lane count's
   // measurement from page 5 (ExecutionLimits::runwayPages): four lanes' 64
   // pages hold four lanes of 14 points, a MoE target's most today, eight
-  // lanes' 128 eight lanes of 14 at 128 rows a step; a table of a class every
+  // lanes' 128 eight lanes of 14 at 128 rows a step, each twice as many for
+  // each doubling of the verify block past 16 rows; a table of a class every
   // row makes runs past eight lanes' and is refused.
   using splash::model::ExecutionLimits;
-  static_assert(ExecutionLimits::runwayPages(32, 1, 1) == 64 && ExecutionLimits::runwayPages(32, 4, 1) == 64 &&
-                ExecutionLimits::runwayPages(32, 8, 1) == 128 && ExecutionLimits::runwayPages(128, 5, 1) == 128);
+  constexpr uint32_t kBlockScale = SPLASH_TARGET_VERIFY_ROWS > 16 ? SPLASH_TARGET_VERIFY_ROWS / 16 : 1;
+  static_assert(ExecutionLimits::runwayPages(32, 1, 1) == 64 * kBlockScale &&
+                ExecutionLimits::runwayPages(32, 4, 1) == 64 * kBlockScale &&
+                ExecutionLimits::runwayPages(32, 8, 1) == 128 * kBlockScale &&
+                ExecutionLimits::runwayPages(128, 5, 1) == (80 * kBlockScale + 127) / 128 * 128);
   std::vector<uint32_t> everyRow;
   for (uint32_t row = 1; row <= 128; ++row) everyRow.push_back(row);
   const StepCosts every(everyRow, 128, false), moe(kClasses, 128, true), four(kClasses, 64, true);
@@ -1143,7 +1177,7 @@ void invalidSteps() {
             "invalid step lane count", "a step of an impossible lane count was chosen");
   }
   // A cost line over such classes; a cycle of fewer rows than its lanes or
-  // more than a draft's block a lane, of fewer tokens than its lanes or more
+  // more than a verify block a lane, of fewer tokens than its lanes or more
   // than its rows, or of no time; lanes that hold no rows of their own; and
   // lane counts outside a batch.
   for (const std::vector<uint32_t> &classes :
@@ -1151,7 +1185,7 @@ void invalidSteps() {
     rejects([&] { CostLine line(classes); }, "invalid step classes", "impossible classes made a cost line");
   CostLine line(kStreamedClasses);
   for (const auto &[rows, tokens, milliseconds] :
-       {std::tuple{1U, 2U, 10.0}, std::tuple{17U, 2U, 10.0}, std::tuple{4U, 1U, 10.0}, std::tuple{4U, 5U, 10.0},
+       {std::tuple{1U, 2U, 10.0}, std::tuple{2 * CostLine::kLaneRows + 1, 2U, 10.0}, std::tuple{4U, 1U, 10.0}, std::tuple{4U, 5U, 10.0},
         std::tuple{4U, 2U, 0.0}, std::tuple{4U, 2U, double(NAN)}})
     rejects([&] { line.observe(2, false, rows, tokens, milliseconds); }, "invalid cost line cycle",
             "an impossible cycle was a sample");

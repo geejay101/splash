@@ -1000,6 +1000,14 @@ $(TEST_CACHE_PROPERTY) $(TEST_CACHE_PROPERTY_ASAN) $(TEST_CACHE_PROPERTY_TSAN): 
 $(TEST_PROTOCOL_TEST) $(TEST_PROTOCOL_ASAN) $(TEST_PROTOCOL_TSAN): \
 		runtime/engine/Protocol.cpp dev/tests/engine/ProtocolPeer.cpp \
 		dev/tests/engine/protocol_test.cpp
+# The engine's scheduler scenarios (engine_memory_test.cpp, engine_spill_test.cpp
+# and their peers) place lanes on pages by hand for a verify block of 16 rows,
+# the scratch past each lane's context its rows take: the scheduling they test
+# is the same at any block, and the tests that size memory and kernels run at
+# the runtime's own (runtime/metal/abi/ExecutionGeometry.h). This binary
+# compiles the engine's sources itself and links no library built otherwise.
+$(TEST_ENGINE_TEST): ENGINE_TEST_CXXFLAGS += -DSPLASH_TARGET_VERIFY_ROWS=16u
+$(TEST_ENGINE_ASAN) $(TEST_ENGINE_TSAN): ENGINE_SANITIZER_CXXFLAGS += -DSPLASH_TARGET_VERIFY_ROWS=16u
 $(TEST_ENGINE_TEST) $(TEST_ENGINE_ASAN) $(TEST_ENGINE_TSAN): \
 		$(BACKEND_CONTROL_SOURCES) \
 		runtime/engine/MemoryGovernor.cpp \

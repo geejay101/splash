@@ -764,13 +764,21 @@ struct ExecutionLimits final {
   // unit's plan stores fewer than 16 rows (one or two rows on the column
   // tile, three to eight split: a lone lane's short step, a head's short last
   // pass), which keeps bf16 activations.
-  // At most maximumStepRows whatever the lanes: a lane may take a verify
-  // block of up to targetVerifyRows rows, but no step more than the decode
-  // tiles hold (ops::kMaximumStagedRows), so a step of many lanes gives each
-  // fewer (StepCosts::steps).
+  // A lane may take a verify block of up to targetVerifyRows rows, but a
+  // step holds stepLaneRows a lane, and at least one whole block: the
+  // arenas, which every step's rows are sized by, hold what a verify block of
+  // 16 rows a lane took, so that a block of 32 costs the lanes no memory (on
+  // Qwen3.8-27B on a 32 GB M5, sized for four lanes' 32 rows the decode
+  // arena took 309 MB more and the plan ran two requests at once in place of
+  // three). A step whose lanes would take more gives each fewer
+  // (StepCosts::steps), as a step of many lanes does at maximumStepRows, the
+  // most the decode tiles hold (ops::kMaximumStagedRows).
   static constexpr uint32_t maximumStepRows = 128;
+  static constexpr uint32_t stepLaneRows = 16;
   [[nodiscard]] static constexpr uint32_t stepRows(uint32_t lanes) noexcept {
-    return lanes * targetVerifyRows < maximumStepRows ? lanes * targetVerifyRows : maximumStepRows;
+    const uint32_t held = lanes * stepLaneRows > targetVerifyRows ? lanes * stepLaneRows : targetVerifyRows;
+    const uint32_t rows = held < lanes * targetVerifyRows ? held : lanes * targetVerifyRows;
+    return rows < maximumStepRows ? rows : maximumStepRows;
   }
   static constexpr uint32_t draftQueryRows = SPLASH_DRAFT_QUERY_ROWS;
   static constexpr uint32_t draftProposalTokens = SPLASH_DRAFT_PROPOSAL_TOKENS;

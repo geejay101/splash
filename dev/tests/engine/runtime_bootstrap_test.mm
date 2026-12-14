@@ -747,7 +747,13 @@ void testTheSplitRestoresItsRunwayPages() {
           return actual;
         },
         [&](double) {
-          require(audits == 1 && !backing.allocated(0) && backing.allocated(1),
+          // The audit keeps one of the runway's empty extents and releases
+          // the others, the first among them: of two at a verify block of 16
+          // rows it keeps the second, of more at 32 rows the last.
+          uint32_t kept = 0;
+          for (uint32_t extent = 0; extent < runwayPages / extentPages; ++extent)
+            kept += backing.allocated(extent);
+          require(audits == 1 && !backing.allocated(0) && kept == 1,
                   "the audit did not trim the first extent of the runway");
           backing.growthBlocked = refuse;
           return rows;
@@ -756,7 +762,8 @@ void testTheSplitRestoresItsRunwayPages() {
     std::vector<uint32_t> prefills{model::ExecutionLimits::prefillTokenBudget};
     if (!refuse)
       prefills.push_back(rows);
-    require(executor.prefillRows == prefills && backing.allocationAttempts == 3,
+    // The runway's extents, and the one the split's prefill asks for again.
+    require(executor.prefillRows == prefills && backing.allocationAttempts == runwayPages / extentPages + 1,
             "the split's prefill did not follow the runway allocation's result");
     require(audits == 2 && progress == counted(7, 7) &&
                 pool.snapshot().pagesActive == 0 && pool.snapshot().pagesAllocated == extentPages,
@@ -817,8 +824,11 @@ void testProtocolLimitsFollowTheModel() {
   model::ModelCapabilities capabilities;
   capabilities.vocabularySize = 248320;
   const protocol::ProtocolLimits limits = protocolLimitsFor(capabilities, 4096);
-  require(limits.maxMaskWords == 7760 * 17 && limits.maxSimulationTokens == 16 &&
-              limits.maxTokenBatch == 17 && limits.maxPromptTokens == 4096 &&
+  // A mask row for each of a lane's verify rows and the anchor (17 at a
+  // verify block of 16 rows, 33 at 32).
+  constexpr uint32_t kRows = model::ExecutionLimits::targetVerifyRows;
+  require(limits.maxMaskWords == 7760 * (kRows + 1) && limits.maxSimulationTokens == kRows &&
+              limits.maxTokenBatch == kRows + 1 && limits.maxPromptTokens == 4096 &&
               limits.maxLogicalOutputTokens == 4096,
           "the protocol limits do not follow the model and the served context");
 }
@@ -827,6 +837,8 @@ void testProtocolLimitsFollowTheModel() {
 // resolved, vision iff it admits images, and the target's vocabulary, stop
 // tokens and mask rows, which the server sizes its constraints by.
 void testReadyEventForTheServedModel() {
+  // Its mask rows: a lane's verify rows and the anchor.
+  constexpr uint32_t kMaskRows = model::ExecutionLimits::targetVerifyRows + 1;
   model::ModelDescriptor flint;
   flint.target = model::FlintLayout{};
   flint.capabilities.vocabularySize = 150144;
@@ -835,7 +847,7 @@ void testReadyEventForTheServedModel() {
   engine.maxImagePatches = 16384;
   const protocol::ReadyEvent vision =
       readyEventFor(flint, engine, protocolLimitsFor(flint.capabilities, engine.maxContext), 8);
-  require(vision == protocol::ReadyEvent{8, 73721, true, 150144, {150001, 150003, 150005, 150018}, 17},
+  require(vision == protocol::ReadyEvent{8, 73721, true, 150144, {150001, 150003, 150005, 150018}, kMaskRows},
           "Ready did not announce what a start serving Flint with images serves");
   model::ModelDescriptor dense;
   dense.target = model::Qwen3_8Layout{};
@@ -844,7 +856,7 @@ void testReadyEventForTheServedModel() {
   engine.maxImagePatches = 0;
   const protocol::ReadyEvent text =
       readyEventFor(dense, engine, protocolLimitsFor(dense.capabilities, engine.maxContext), 4);
-  require(text == protocol::ReadyEvent{4, 262144, false, 248320, {248044, 248046}, 17},
+  require(text == protocol::ReadyEvent{4, 262144, false, 248320, {248044, 248046}, kMaskRows},
           "Ready did not announce what a start serving a model without images serves");
 }
 

@@ -469,17 +469,24 @@ void workspaceBounds() {
               verify.statisticsBytes ==
                   uint64_t{8} * kv::kAttentionMaximumSplits * 24 * 2 * 4,
           "a decode lane's workspace does not cover the maximum split count");
-  // A four-lane decode step's, of up to 64 rows: from 33 rows its plans take 32-row
-  // tiles, 274 of them at 64 rows (16 full tiles' routes, a partial tile for
-  // each of 256 experts, and two of the shared expert's), whose grouped rows
-  // are the 576 routes' and, where the passes' matmuls read, the 31 rows a
-  // last tile's may read past its live rows. Its tile count holds the chained
-  // passes' counters of those 274 tiles, 33 words each (a word for a tile's
-  // gate/up arrivals and one a down column tile).
-  const auto moe = plans.moeWorkspace(routedShape, kRouterFormat, 4 * SPLASH_TARGET_VERIFY_ROWS, StepKind::Decode);
-  require(moe.groupedInputBytes == 607 * 2048 * 2 && moe.expertOutputBytes == 576 * 2048 * 2 &&
-              moe.expertIntermediateBytes == 607 * 512 * 2 && moe.groupedRoutesBytes == 576 * 4 &&
-              moe.tileDescriptorsBytes == 274 * 12 && moe.tileCountBytes == 92 + 274 * 33 * 4 &&
+  // A four-lane decode step's, of a verify block a lane (64 rows at 16, 128
+  // at 32): from 33 rows its plans take 32-row tiles, R/4 + 256 + R/32 of
+  // them at R rows (the routed routes' full tiles, a partial tile for each of
+  // 256 experts, and the shared expert's), 274 at 64 rows and 292 at 128,
+  // whose grouped rows are the 9R routes' (eight routed and the shared one a
+  // row) and, where the passes' matmuls read, the 31 rows a last tile's may
+  // read past its live rows. Its tile count holds the chained passes'
+  // counters, 33 words a tile (a word for a tile's gate/up arrivals and one a
+  // down column tile): the passes chain up to the decode tiles' 64 rows, so
+  // they count the 274 tiles of a 64-row step whatever the rows past it.
+  constexpr uint64_t kRows = 4 * SPLASH_TARGET_VERIFY_ROWS, kRoutes = 9 * kRows,
+                     kTiles = kRows / 4 + 256 + kRows / 32,
+                     kChainedTiles = kMaximumDecodeTileRows / 4 + 256 + kMaximumDecodeTileRows / 32;
+  static_assert(kRows > 32, "the step's plans take 32-row tiles");
+  const auto moe = plans.moeWorkspace(routedShape, kRouterFormat, kRows, StepKind::Decode);
+  require(moe.groupedInputBytes == (kRoutes + 31) * 2048 * 2 && moe.expertOutputBytes == kRoutes * 2048 * 2 &&
+              moe.expertIntermediateBytes == (kRoutes + 31) * 512 * 2 && moe.groupedRoutesBytes == kRoutes * 4 &&
+              moe.tileDescriptorsBytes == kTiles * 12 && moe.tileCountBytes == 92 + kChainedTiles * 33 * 4 &&
               moe.expertSlotsBytes == 1024,
           "MoE decode workspace changed");
   // The gate pass of the decode tiles' most rows, 64 a gate/up pair runs in two passes.

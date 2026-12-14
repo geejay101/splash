@@ -703,8 +703,8 @@ void int8ExpertRoutings() {
 }
 
 // A MoE step of at most the device's narrow rows reads its rows in place
-// (MoeCalibration::narrowRows): every family's decode step of 9 to 16 rows, a
-// verify block, does on 16-row tiles on Apple10 and Apple11, and on Apple9
+// (MoeCalibration::narrowRows): every family's decode step of 9 to 16 rows
+// (MOE_NARROW_ROWS; a verify block of more takes the plans of its rows) does on 16-row tiles on Apple10 and Apple11, and on Apple9
 // gathers them onto 8-row tiles, 1.7.3's path, as its rows route at most once
 // per expert; a step of up to 8 rows reads them in place on every GPU, and a
 // prefill chunk of 9 to 16 rows runs 8-row tiles, in place where a decode
@@ -715,7 +715,7 @@ void narrowMoeSteps() {
     model::forEachFamily([&](const auto &f) {
       if (f.ffnKind != model::QwenFfnKind::SparseMoe) return;
       const MoeShape shape = f.moeBlockShape();
-      for (uint32_t rows = 1; rows <= SPLASH_TARGET_VERIFY_ROWS; ++rows)
+      for (uint32_t rows = 1; rows <= MOE_NARROW_ROWS; ++rows)
         for (const StepKind step : {StepKind::Decode, StepKind::Prefill}) {
           const MoePlan plan = plans.moe(shape, QuantizedSegment::kFloat32, rows, step);
           const bool inPlace = rows <= 8 || family >= 10;
@@ -1423,7 +1423,9 @@ void warmupCovers(const std::string &name, const ExecutionPlans &plans, std::vec
 // runway its start measures them on. Adds each class that holds a change,
 // and each start whose runway does not hold them, to `misses`.
 void decodeClassesHold(const std::string &name, const ExecutionPlans &plans, std::vector<std::string> &misses) {
-  constexpr uint32_t most = SPLASH_MAXIMUM_BATCH_WIDTH * SPLASH_TARGET_VERIFY_ROWS;
+  // The most rows of a decode step: a verify block a lane at the widest
+  // batch, up to what the decode tiles hold (ExecutionLimits::stepRows).
+  constexpr uint32_t most = model::ExecutionLimits::stepRows(SPLASH_MAXIMUM_BATCH_WIDTH);
   const auto check = [&](const std::string &what, std::span<const uint32_t> classes, const auto &select) {
     for (size_t i = 0; i < classes.size(); ++i) {
       const uint32_t last = i + 1 < classes.size() ? classes[i + 1] - 1 : most;

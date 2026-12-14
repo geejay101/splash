@@ -146,7 +146,7 @@ struct GdnDecodeBlock final {
 
 // Blocks as a step takes them (GdnDecodeBuffers): their tapes, and their rows
 // in a buffer of lane rows on the device, the step's rows ending at the last
-// block's and each lane's cap the kernels' eight or sixteen.
+// block's and each lane's cap the kernels' eight, sixteen or every row.
 struct StepBlocks final {
   std::array<GdnTapeLane, kMaxLanes> tapes{};
   MetalBuffer laneRows;
@@ -166,7 +166,9 @@ struct StepBlocks final {
       rows = std::max(rows, blocks[lane].firstRow + blocks[lane].rows);
       cap = std::max(cap, blocks[lane].rows);
     }
-    cap = cap <= SPLASH_GDN_NARROW_ROWS ? SPLASH_GDN_NARROW_ROWS : kRows;
+    cap = cap <= SPLASH_GDN_NARROW_ROWS ? SPLASH_GDN_NARROW_ROWS
+          : cap <= SPLASH_GDN_WIDE_ROWS ? SPLASH_GDN_WIDE_ROWS
+                                        : kRows;
   }
   GdnDecodeBuffers into(GdnDecodeBuffers buffers) const {
     buffers.tapes = std::span(tapes).first(lanes);
@@ -1037,7 +1039,8 @@ void bufferExtents(MetalBackend &backend, const GdnShape &shape, LinearInput lay
 // recurrent rows. Both recurrences produce those rows exactly here: a_scale 0
 // makes every decay one, convolution weights only on the query channels'
 // current input make the keys and values zero, and at token t every key
-// head's query input is one on columns 7 t and 127, which the RMS norm and
+// head's query input is one on columns s t (s the widest stride that fits
+// every row below 127) and 127, which the RMS norm and
 // its scale turn into 1/16 on both. Every recurrent row is then a state
 // column over 16, which is exact for a state of bf16 values that is zero in
 // column 127. The prefill's rows, both decays and the decode's unchanged
@@ -1046,8 +1049,9 @@ void gateMatchesPrefill(MetalBackend &backend, const GdnShape &shape, bool float
   const std::string what = std::string("gate parity vh") + std::to_string(shape.valueHeads) +
                            (float32 ? " f32 norm" : "") + (order == GdnHeadOrder::Tiled ? " tiled" : "");
   constexpr uint32_t kSharedColumn = kHeadDim - 1;
-  static_assert(7 * (kRows - 1) < kSharedColumn, "each token's own query column");
-  const auto queryColumn = [](uint32_t token) { return 7 * token; };
+  constexpr uint32_t kQueryStride = (kSharedColumn - 1) / (kRows - 1);
+  static_assert(kQueryStride > 0, "each token's own query column");
+  const auto queryColumn = [](uint32_t token) { return kQueryStride * token; };
   const uint32_t keyWidth = shape.keyHeads * kHeadDim;
   const uint32_t valueWidth = shape.valueHeads * kHeadDim;
   const uint64_t stateFloats = uint64_t{valueWidth} * kHeadDim, stateBytes = stateFloats * 4;
@@ -1192,7 +1196,7 @@ void raggedBlocks(MetalBackend &backend, const GdnShape &shape, bool float32, Gd
     std::optional<PreparedTables> tables;
     std::vector<PreparedTables> laneTables;
     if (layout != LinearInput::Plain) {
-      tables.emplace(backend, layout, width, kStepRows / kRows);
+      tables.emplace(backend, layout, width, (kStepRows + kRows - 1) / kRows);
       for (uint32_t lane = 0; lane < kBlocks; ++lane) laneTables.emplace_back(backend, layout, width, 1);
     }
     CommandGraph packedGraph, aloneGraph;
@@ -1701,17 +1705,18 @@ void narrowKernelsFoldPathsPastTheirRows(MetalBackend &backend, const GdnShape &
   std::cout << '\n';
 }
 
-// A 16-row chain is two 8-row steps of the same rows with an fp32 state,
-// bit for bit: the first step's rows are the chain's first eight, the step
-// after it, which folds them in and convolves the next eight over their
-// tape, its last eight, on the 8-row kernels against the 16-row ones; and a
-// step after either, folding what each left pending, leaves the same cells,
-// tape and rows.
-void chainHalves(MetalBackend &backend, const GdnShape &shape, bool float32) {
-  const std::string what = std::string("chain halves vh") + std::to_string(shape.valueHeads) +
-                           (float32 ? " f32 norm" : " bf16 norm");
-  constexpr uint32_t kHalf = SPLASH_GDN_NARROW_ROWS;
-  static_assert(2 * kHalf == kRows, "a verify block is two chains of the 8-row kernels");
+// A chain of 2 kHalf rows is two kHalf-row steps of the same rows with an
+// fp32 state, bit for bit: the first step's rows are the chain's first
+// kHalf, the step after it, which folds them in and convolves the next kHalf
+// over their tape, its last kHalf, on the kernels of kHalf rows against
+// those of the whole chain (the 8-row kernels against _r16, and _r16, whose
+// pending rows wait in threadgroup memory, against _r32, which folds them
+// from the tape); and a step after either, folding what each left pending,
+// leaves the same cells, tape and rows.
+void chainHalves(MetalBackend &backend, const GdnShape &shape, bool float32, uint32_t kHalf) {
+  const std::string what = std::string("chain halves of ") + std::to_string(kHalf) + " vh" +
+                           std::to_string(shape.valueHeads) + (float32 ? " f32 norm" : " bf16 norm");
+  require(2 * kHalf <= kRows, what + ": a chain of both halves is one verify block");
   const Cell cell(shape);
   Fixture whole(backend, shape, kMaxLanes, float32), halves(backend, shape, kMaxLanes, float32);
   const auto copy = [](const MetalBuffer &from, const MetalBuffer &to) {
@@ -1721,8 +1726,9 @@ void chainHalves(MetalBackend &backend, const GdnShape &shape, bool float32) {
   for (uint32_t lane = 0; lane < kMaxLanes; ++lane) copy(whole.current[lane], halves.current[lane]);
   const uint64_t hiddenRowBytes = uint64_t{shape.valueHeads} * kHeadDim * 2;
   const uint64_t packedRowBytes = uint64_t{shape.packedWidth} * 2;
+  for (uint32_t lane = 0; lane < kMaxLanes; ++lane) whole.blocks[lane].rows = 2 * kHalf;
   decodeStep(backend, whole, cell, whole.blocks);
-  // Each lane's first eight rows, then its next eight as the next step's
+  // Each lane's first kHalf rows, then its next kHalf as the next step's
   // first.
   for (uint32_t lane = 0; lane < kMaxLanes; ++lane) halves.blocks[lane].rows = kHalf;
   decodeStep(backend, halves, cell, halves.blocks);
@@ -1756,7 +1762,7 @@ void chainHalves(MetalBackend &backend, const GdnShape &shape, bool float32) {
                                               halves.hidden.sizeBytes());
   requireRows(halves, secondHidden, kHalf, "second");
   // A step after each, of the same new rows.
-  pending.fill(kRows);
+  pending.fill(2 * kHalf);
   whole.advance(pending);
   pending.fill(kHalf);
   halves.advance(pending);
@@ -1774,7 +1780,7 @@ void chainHalves(MetalBackend &backend, const GdnShape &shape, bool float32) {
     require(!std::memcmp(whole.hiddenRow(lane, 0, 0), halves.hiddenRow(lane, 0, 0), kHalf * hiddenRowBytes),
             what + ": the step after the chain differs from the step after its halves");
   }
-  std::cout << what << ": a 16-row chain is its two 8-row steps bit for bit\n";
+  std::cout << what << ": a chain of " << 2 * kHalf << " rows is its two " << kHalf << "-row steps bit for bit\n";
 }
 
 // Threadgroups of sixteen simdgroups (GDN::decodeSimdgroups) leave what
@@ -1899,12 +1905,14 @@ void rejectsInvalid(MetalBackend &backend) {
           encode(buffers);
         },
         "invalid GDN decode geometry", "a GDN decode took a lane cap out of range or fewer rows than lanes");
-  // A pending path of a row past a step's, or without its anchor's row; a
-  // step's tape misaligned, or overlapping the pending tape of its own lane
-  // or of another, or another lane's step.
+  // A pending path of a row past a step's (which a block of 32 rows, every
+  // bit of a path, has none of), or without its anchor's row; a step's tape
+  // misaligned, or overlapping the pending tape of its own lane or of
+  // another, or another lane's step.
   const uint64_t tape = fixture.tapeBytes;
+  constexpr uint32_t kPastStep = kRows < 32 ? chainPath(kRows + 1) : 0b110;
   for (const std::array<GdnTapeLane, 2> lanes :
-       {std::array{GdnTapeLane{0, tape, chainPath(kRows + 1)}, GdnTapeLane{2 * tape, 3 * tape, 0}},
+       {std::array{GdnTapeLane{0, tape, kPastStep}, GdnTapeLane{2 * tape, 3 * tape, 0}},
         std::array{GdnTapeLane{0, tape, 0b110}, GdnTapeLane{2 * tape, 3 * tape, 0}},
         std::array{GdnTapeLane{0, tape + 8, 0}, GdnTapeLane{2 * tape, 3 * tape, 0}},
         std::array{GdnTapeLane{0, tape - 16, 0}, GdnTapeLane{2 * tape, 3 * tape, 0}},
@@ -2106,8 +2114,11 @@ void foldMatchesTheNextStep(MetalBackend &backend, const GdnShape &shape, GdnSta
   // branch at every third row: a fold of its path's first rows, for a path
   // of fewer, as many and more, folds the path's rows of the tape, not the
   // step's first.
-  static_assert(kRows == 16, "the tree's rows");
-  const BlockTree branched{{0, 0, 0, 2, 1, 3, 5, 4, 6, 8, 7, 9, 11, 10, 12, 14}};
+  BlockTree branched{std::vector<uint32_t>(kRows, 0)};
+  for (uint32_t row = 1; row < kRows; ++row) {
+    constexpr std::array<uint32_t, 3> kBack{1, 3, 2};
+    branched.parent[row] = row > kBack[row % 3] ? row - kBack[row % 3] : 0;
+  }
   for (uint32_t row = 0; row < kRows; ++row) static_cast<TreeRow *>(fixture.tree.contents())[row] = branched.node(row);
   CommandGraph tree;
   addStep(tree, fixture.current, fixture.next, {pendingSlot, stepSlot, chainPath(3)});
@@ -2300,7 +2311,8 @@ int main(int argc, char **argv) {
       for (const GdnStateFormat format : {GdnStateFormat::Float32, GdnStateFormat::BFloat16})
         narrowKernelsFoldPathsPastTheirRows(backend, shape, format);
     for (const GdnShape &shape : kShapes)
-      for (bool float32 : familyNorms(shape)) chainHalves(backend, shape, float32);
+      for (bool float32 : familyNorms(shape))
+        for (const uint32_t half : {SPLASH_GDN_NARROW_ROWS, SPLASH_GDN_WIDE_ROWS}) chainHalves(backend, shape, float32, half);
     for (const GdnShape &shape : kShapes)
       for (bool float32 : familyNorms(shape))
         for (GdnStateFormat format : {GdnStateFormat::Float32, GdnStateFormat::BFloat16})

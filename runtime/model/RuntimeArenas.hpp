@@ -793,7 +793,9 @@ constexpr uint32_t decodeTensorCount =
 // row tensor's storage rows (decodeStorageRows) in shares of kDecodeRows, and
 // each lane's of the others.
 [[nodiscard]] constexpr uint32_t decodeTensorLanes(DecodeTensor tensor, uint32_t lanes) noexcept {
-  return decodeRowTensor(tensor) ? decodeStorageRows(lanes) / kDecodeRows : lanes;
+  // Whole shares: a step of 16 rows a lane (ExecutionLimits::stepRows) of an
+  // odd count of lanes holds half a share past the others' at 32 rows.
+  return decodeRowTensor(tensor) ? (decodeStorageRows(lanes) + kDecodeRows - 1) / kDecodeRows : lanes;
 }
 // The lanes of the decode tensors a draft step of `lanes` lanes binds: its
 // rows, a draft's block a lane, as its own projections and the target's

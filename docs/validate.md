@@ -36,6 +36,14 @@ each (`test-sanitizers-asan`, `test-sanitizers-tsan`,
 plane's (`engine`, `native-engine-loop`, the cache, protocol and transport
 tests) among them, under AddressSanitizer with UndefinedBehavior and under
 ThreadSanitizer.
+The `engine` test and its two sanitizer builds compile with a verify block of
+16 rows (`-DSPLASH_TARGET_VERIFY_ROWS=16u`, `dev/native.mk`): their scheduler
+scenarios place lanes on pages by hand for the scratch tokens a block of 16
+takes past each lane's context, and the scheduling they check is the same at
+any block. The tests that size memory and kernels, `model-execution-plans`,
+`engine-memory-plan` and `kernel-selection` among them, build at the
+runtime's 32 rows (`runtime/metal/abi/ExecutionGeometry.h`); nothing else
+may set it.
 `make test-sanitizers-metal` runs the Metal tests of the backend
 (`metal-backend`'s `behaviour` tests: its host-step runner shares each
 command's steps with the thread that encodes it) and of the

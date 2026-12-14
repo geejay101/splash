@@ -1312,9 +1312,9 @@ FreeResult Engine::EngineVictims::take(const VictimQuery &query, const Victim &v
     // In place, the pages the claim lacks still. Else what it lacks still in
     // bytes and the first reads of the lanes the pages give Index pages
     // beside it, in whole extents (Cache::releaseMoves), each page freeing
-    // its Full bytes less its Index page's: six extents of pages for a
-    // 585 MiB hot block floor, the free Full pages beside completing the
-    // last where the lane's pages run short (Cache::releaseBeside).
+    // its Full bytes less its Index page's: the extents of pages a hot
+    // block floor takes (975 MiB on Flash-Next), the free Full pages beside
+    // completing the last where the lane's pages run short (Cache::releaseBeside).
     const bool inPlace = victim.pages != 0;
     uint32_t pages = std::min(query.lackingPages, victim.pages);
     if (!inPlace) {

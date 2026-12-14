@@ -9,19 +9,34 @@
 // after it, a chain or a tree of them (metal/abi/VerifyTree.h), which may
 // hold more rows than the draft's block: alternatives beside the draft's
 // proposals, and chains deeper than them. Every target kernel of a verify
-// takes blocks of 1 to this many rows a lane. Sixteen: a replay of 17,432
+// takes blocks of 1 to this many rows a lane. Thirty-two: a replay of 17,432
 // served cycles estimated trees of up to 16 rows a lane, the draft's
 // proposals with lookup branches, to decode 28% faster than the draft's
-// eight rows on Qwen3.8-27B. A decode cycle's bounds follow it: the KV a
-// lane's block writes past the context (SPLASH_SPECULATIVE_SCRATCH_TOKENS),
-// the KV the engine holds for a lane's cycle and the decode arena's rows.
+// eight rows on Qwen3.8-27B, and a lookup chain of copied text holds more:
+// Qwen4-35B-A3B over a 14 GB expert store copied a 3K-token file at 29.6
+// tokens a cycle with 32 rows a lane, 2.1 times as fast as with 16. A decode
+// cycle's bounds follow it: the KV a lane's block writes past the context
+// (SPLASH_SPECULATIVE_SCRATCH_TOKENS), the KV the engine holds for a lane's
+// cycle and the decode arena's rows. The engine's scheduler scenarios build
+// with 16 (dev/native.mk, TEST_ENGINE_TEST), the block their page layouts
+// were made for; nothing else may set it.
+#ifndef SPLASH_TARGET_VERIFY_ROWS
 #define SPLASH_TARGET_VERIFY_ROWS 32u
+#endif
 // The rows of a lane's verify block and of its pending path that the narrow
 // GDN decode kernels hold (kernels/decode/gdn.metal, those without _r16, which
 // hold SPLASH_TARGET_VERIFY_ROWS): a draft's block, a chain or a tree. A step
 // takes them when none of its lanes may hold more rows (ops::verifyLaneCap)
 // and none of its pending paths holds more (ops::GDN::addDecode).
 #define SPLASH_GDN_NARROW_ROWS 8u
+// The rows the wide GDN decode kernels (_r16) hold in threadgroup memory
+// whole, beside their pending path's rows: 16, which a lane's block of up to
+// 16 rows takes. A block of more (up to SPLASH_TARGET_VERIFY_ROWS) runs the
+// lean kernels (_r32), which fold the pending rows from their tape and leave
+// the recurrent output rows in the hidden rows instead: at 32 rows of a
+// 128-dimension head the whole layout takes 53,760 bytes, past the 32 KiB a
+// threadgroup may.
+#define SPLASH_GDN_WIDE_ROWS 16u
 // The KV ceiling: four times the targets' native window of 262,144 tokens,
 // which holds the most context YaRN serves them
 // (QwenTargetDimensions::yarnContextTokens).

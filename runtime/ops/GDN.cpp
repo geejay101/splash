@@ -28,11 +28,12 @@ uint32_t headFlags(GdnShape shape, GdnHeadOrder order) noexcept {
 static_assert(offsetof(GDNDecodeBatchParams, conv_layer_bytes) == 8);
 
 // The rows of a lane's block and of its pending path the decode kernels hold
-// (kernels/decode/gdn.metal): the narrow rows (SPLASH_GDN_NARROW_ROWS), and
-// with _r16 every row of a verify block (the suffix is the block's, whatever
-// its rows: the kernels take SPLASH_TARGET_VERIFY_ROWS). A row mask is 32 bits.
-static_assert(SPLASH_TARGET_VERIFY_ROWS <= 32 && SPLASH_GDN_NARROW_ROWS < SPLASH_TARGET_VERIFY_ROWS,
-              "the _r16 kernels hold every row of a block");
+// (kernels/decode/gdn.metal): the narrow rows (SPLASH_GDN_NARROW_ROWS), with
+// _r16 the wide ones (SPLASH_GDN_WIDE_ROWS), and with _r32 every row of a
+// verify block, the lean kernels (gdn_lean_rows). A row mask is 32 bits.
+static_assert(SPLASH_TARGET_VERIFY_ROWS == 32 && SPLASH_GDN_WIDE_ROWS == 16 &&
+                  SPLASH_GDN_NARROW_ROWS < SPLASH_GDN_WIDE_ROWS,
+              "the _r16 and _r32 kernels hold 16 and every row of a block");
 
 // The compiled GDN shapes (kernels/prefill/gdn.metal, kernels/decode/gdn.metal),
 // of either gate, and their kernels' name suffix. The scan reads no packed
@@ -295,7 +296,7 @@ PreparedInput GDN::addDecode(metal::CommandGraph &graph, GdnDecodeBuffers buffer
   const std::string name = std::string("verify_gdn_fused") + tableSuffix(input) + std::string(kernel.suffix);
   graph.add(stateKernel(normKernel(name, buffers.mixerNorm, shape.headDimension) + (simdgroups == 16 ? "_sg16" : ""),
                         state.format) +
-                (most > SPLASH_GDN_NARROW_ROWS ? "_r16" : ""),
+                (most > SPLASH_GDN_WIDE_ROWS ? "_r32" : most > SPLASH_GDN_NARROW_ROWS ? "_r16" : ""),
             std::move(bindings), params, {shape.valueHeads, lanes, 1}, {32 * simdgroups, 1, 1});
   if (!prepare) return {};
   return {buffers.hidden, input};

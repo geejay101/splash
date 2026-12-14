@@ -984,11 +984,11 @@ without the embedding, 4.7 with it. Every family loads and runs its draft
 alike: a decode cycle drafts eight rows, the anchor and seven proposal
 positions, and the target verifies a tree of the draft's candidates at those
 positions and of its host chain (below), as many of its rows as the cycle's
-step gives the lane, up to sixteen (`ops::DraftSelector::addVerifyRows`), no
+step gives the lane, up to 32 (`ops::DraftSelector::addVerifyRows`), no
 more of them, and none deeper, than the lane may still retain: the tokens its
 output budget leaves. The host chooses a cycle's step
 before the cycle runs (`model::StepCosts::choose`): the rows, from one a
-lane to sixteen, with the most expected accepted tokens over the cost of a
+lane to 32, with the most expected accepted tokens over the cost of a
 step of that many rows, from each lane's chances, no more of them than the
 tokens it may still retain past its anchor (its draft's rows' estimates in
 its latest tree with a draft child of its anchor, which grows to the tokens
@@ -999,7 +999,8 @@ last chain's path that its draft joined), and a table of what a step costs
 by its class: the steps whose kernels are the same (`ops::ExecutionPlans::
 decodeRowClasses`: a projection's tile and staged height, a float tile, a MoE
 target's expert tile), priced by a step of the class's last rows, up to
-sixteen rows a lane. Nothing the step weighs comes from the cycle's own
+the most a step holds (32 rows at one or two lanes, 48 at three, 64 at four:
+a verify block, or 16 rows a lane where they are more). Nothing the step weighs comes from the cycle's own
 draft: a row verified for its own draws, or for its descendants' estimates,
 which its draws condition, would leave a sampled lane's tokens off the
 target's distribution (`VerifyRowsParams`). `inkling2-target` checks it on
@@ -1027,9 +1028,12 @@ memory (under `--max-memory`, or where the warmup's allocation fails) is not
 measured: its cycles take a draft's block a lane, `--verify-rows all`'s step,
 as far as the lanes' chances fill it,
 until a start that holds them measures it. A lane holds up to eight rows
-unless the step's rows give one lane more of the lanes' chances, sixteen
-then, at what the 16-row lane cap's GDN kernels and attention tiles add to a
-step of eight rows a lane, which the start also measures. Such a target
+unless the step's rows give one lane more of the lanes' chances, 32 then, at
+what the 32-row lane cap's GDN kernels and attention tiles add to a step of
+eight rows a lane, which the start also measures. A lane's rows past eight
+hold its tree's alternatives, and only a host chain (a copy's prompt-lookup
+chain or a grammar's forced tokens) reaches deeper than the draft's eight
+positions, so only it lets a cycle retain more than eight tokens. Such a target
 verifies every row of its step that its lanes' trees fill: a dense target's
 projections read their weights once for all of a step's rows, so a row costs
 it little, and a MoE target's step, whose rows each route their own experts,
@@ -1046,8 +1050,11 @@ the price at which a row's chance of a token is worth its time. A cycle
 applies the floor twice. Before it runs, the host applies it to the lanes'
 chances, which pick only the kernels that run: the step is the last rows of
 the kernel class that holds the rows the floor passes, no fewer than a
-draft's block in all and at most one a lane and the store's round of 32
-rows. After its draft, the device applies it to the trees' own
+draft's block in all and at most the store's round of 32 rows, a lane's at
+most a draft's block unless a lane's rows the floor passes are more, which
+then take the 32-row lane cap. 1.8.1 held every lane to a
+draft's block, which kept a copy's lookup chain to it: Qwen4-35B-A3B over a
+14 GB store retained 7.9 tokens of its 8 rows a cycle on near-copied code. After its draft, the device applies it to the trees' own
 estimates, which pick the rows: the lanes verify the step's rows at or above
 the floor, and the others belong to no lane and route no expert
 (`VerifyRowsParams`). Before the line's first sample the floor is its seed's,

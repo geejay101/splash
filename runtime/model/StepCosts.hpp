@@ -260,7 +260,10 @@ private:
 // host applies the floor to those last chances, which so pick only the
 // kernels that run: the step's rows are the last of the kernel class
 // (ops::ExecutionPlans::decodeRowClasses) that holds the rows the floor
-// passes, at most a draft's block a lane (1.6.2's rows) at the narrow cap,
+// passes, at most a verify block a lane, at the narrow cap unless a lane
+// passes more than a draft's block (1.6.2's rows, which held a copy's
+// lookup chain to them: Qwen4-35B-A3B over a 14 GB store retained 7.9
+// tokens of its 8 rows a cycle on near-copied code),
 // as a step's rows size its projections, its head and its embedding
 // whatever its lanes take of them (Flash-Next's start table on a 48 GB M5
 // Pro, four lanes over a 16 GB store: a step's 17th row adds 3.65 ms and
@@ -299,6 +302,9 @@ class CostLine final {
 public:
   static constexpr uint32_t kLanes = SPLASH_MAXIMUM_BATCH_WIDTH;
   static constexpr uint32_t kBlockRows = StepCosts::kNarrowCap;
+  // The most rows a lane verifies: a verify block, whose rows past a draft's
+  // block (a lookup or forced chain's) take the wide cap.
+  static constexpr uint32_t kLaneRows = StepCosts::kWideCap;
   // Every kExploreCycles-th cycle of a lane count verifies every row, which
   // keeps the rows of the cost fit spread.
   static constexpr uint32_t kExploreCycles = 32;
@@ -337,8 +343,9 @@ public:
   // `holds` rows (its anchor and the rows past it it may verify), and its
   // floor: the last rows of the class that holds the lanes' anchors and
   // their chances the floor passes, or a draft's block of rows where they
-  // are fewer, at most a draft's block a lane; without a floor, a draft's
-  // block a lane. It weighs no expected tokens and no cost.
+  // are fewer, at most a verify block a lane, at the wide cap where a lane
+  // passes more than a draft's block; without a floor, a draft's block a
+  // lane. It weighs no expected tokens and no cost.
   [[nodiscard]] StepCosts::Choice choose(std::span<const std::span<const float>> chances,
                                          std::span<const uint32_t> holds, bool constrained) const;
   // A cycle of `lanes` lanes, constrained or not, that committed, whose lanes

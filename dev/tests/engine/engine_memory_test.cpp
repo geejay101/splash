@@ -1754,10 +1754,13 @@ void testWhatFreesNowKeepsALaneWaitingForTheRest() {
 }
 
 void testRequiredWorkDoesNotReserveAnExtraPage() {
-  // The longer prompt's verify block of the most rows ends at the page's end.
-  for (uint32_t promptTokens : {1U, KvCache::pageTokens - model::ExecutionLimits::targetVerifyRows}) {
+  // The pages a prompt token and its verify block of the most rows take (one
+  // at 16 rows, two at 32), whose end the longer prompt's block ends at.
+  constexpr uint32_t kRows = model::ExecutionLimits::targetVerifyRows;
+  constexpr uint32_t kPages = (1 + kRows + KvCache::pageTokens - 1) / KvCache::pageTokens;
+  for (uint32_t promptTokens : {1U, kPages * KvCache::pageTokens - kRows}) {
     test::TestKvStorage storage(2, 4096, 1);
-    storage.budgetPages = 1;
+    storage.budgetPages = kPages;
     KvPool pool(storage, 0);
     engine::Cache resources(pool, nullptr, nullptr);
     Executor executor(1);
@@ -4200,7 +4203,9 @@ struct ScatteredPages {
     model.kv = &storage;
     guardReleases(storage, engine);
     scatter(engine, cache);
-    EngineRequest running = request(4, prompt(3000, 129));
+    // 129 tokens at a verify block of 16 rows, 113 at 32: its rows end in
+    // the fifth page.
+    EngineRequest running = request(4, prompt(3000, 145 - model::ExecutionLimits::targetVerifyRows));
     running.maxNewTokens = 4;
     model.decodeFinishes = false;
     engine.submit(running);
@@ -4208,9 +4213,14 @@ struct ScatteredPages {
       static_cast<void>(engine.tick(now));
     const PageTableState table = cache.pageTable(4);
     const CacheSnapshot cached = cache.snapshot();
-    require(!events.outputs[4].empty() &&
-                std::vector<uint32_t>(table.pages.begin(), table.pages.end()) ==
-                    std::vector<uint32_t>{6, 7, 8, 4, 5} &&
+    // Its first two blocks in extent 1, the order the prompts freed their
+    // pages in: a verify block of 32 rows takes each prompt a fifth page
+    // while it runs, which frees 7 before 6.
+    pages.assign(table.pages.begin(), table.pages.end());
+    const std::vector<uint32_t> expected = model::ExecutionLimits::targetVerifyRows > 16
+                                               ? std::vector<uint32_t>{7, 6, 8, 4, 5}
+                                               : std::vector<uint32_t>{6, 7, 8, 4, 5};
+    require(!events.outputs[4].empty() && pages == expected &&
                 cached.pool.pagesAllocated == 12 && cached.pool.pagesFree == 4,
             "compaction setup did not leave extent 2 with one held page");
   }
@@ -4245,7 +4255,8 @@ struct ScatteredPages {
       model.beginAllocationFailure = refusedAtTheLimit(host, 4 * 4096);
       return true;
     };
-    engine.submit(request(5, prompt(5000, 33)));
+    // Two pages with its verify block: 33 tokens at 16 rows, 17 at 32.
+    engine.submit(request(5, prompt(5000, 49 - model::ExecutionLimits::targetVerifyRows)));
   }
 
   test::TestKvStorage storage{16, 4096, 4};
@@ -4257,6 +4268,8 @@ struct ScatteredPages {
   engine::Engine engine{host.connect({}), cache, model, events};
   // The time of the next tick.
   double now = 1;
+  // The running request's pages once it decodes.
+  std::vector<uint32_t> pages;
 };
 
 // A lane the budget refuses gathers the pool's free pages by compacting an extent before evicting any cached block.
@@ -4277,7 +4290,7 @@ void testStateStartGathersFreePagesBeforeEvicting() {
               started.stateCache.entries >= cached.stateCache.entries,
           "the lane's start evicted instead of gathering the free pages");
   const PageTableState moved = cache.pageTable(4);
-  require(moved.pages[2] == 3 && moved.pages[0] == 6 && moved.pages[4] == 5 &&
+  require(moved.pages[2] == 3 && moved.pages[0] == fixture.pages[0] && moved.pages[4] == 5 &&
               moved.revision > revision,
           "the running request did not follow its moved page");
   runUntilIdle(fixture.engine);
@@ -5071,8 +5084,9 @@ void testRefusedRestoreClosesAdmission() {
         cache.endRequest(id);
       }
     }
-    // Lane 1 takes the remaining pages and decodes within them.
-    auto resident = request(1, std::vector<uint32_t>(97, 1));
+    // Lane 1 takes the remaining pages and decodes within them: four with its
+    // verify block (97 tokens at 16 rows, 81 at 32).
+    auto resident = request(1, std::vector<uint32_t>(113 - model::ExecutionLimits::targetVerifyRows, 1));
     resident.maxNewTokens = 1000;
     engine.submit(std::move(resident));
     double now = 1;
@@ -5626,11 +5640,17 @@ void testSuspendedRequestKeepsItsReplayPoint() {
   guardReleases(storage, engine);
   double now = 1;
   // Every lane needs its next page at the same step, where its verify block's
-  // 16 rows reach past its last: the shortest history yields, the next one
-  // finishes first.
-  const std::vector<uint32_t> first(73, 1);
+  // rows reach past its last, its three extents full: the shortest history
+  // yields, the next one finishes first. Each prompt is 16 tokens shorter for
+  // each 16 rows of the block past 16, which keeps its pages and the step its
+  // rows cross; the first's replay point is its full blocks (64 tokens at 16
+  // rows, 32 at 32). The growing peer grows past the two pages the shorter
+  // prompts' fewer cached blocks leave free.
+  constexpr uint32_t kShift = model::ExecutionLimits::targetVerifyRows - 16;
+  const std::vector<uint32_t> first(73 - kShift, 1);
+  const uint32_t replay = first.size() / 32 * 32;
   const std::vector<std::pair<std::vector<uint32_t>, uint32_t>> lanes{
-      {first, 40}, {std::vector<uint32_t>(105, 2), 20}, {std::vector<uint32_t>(137, 3), 210}};
+      {first, 40}, {std::vector<uint32_t>(105 - kShift, 2), 20}, {std::vector<uint32_t>(137 - kShift, 3), 210 + 4 * kShift}};
   for (uint64_t id = 1; id <= lanes.size(); ++id) {
     auto value = request(id, lanes[id - 1].first);
     value.maxNewTokens = lanes[id - 1].second;
@@ -5653,18 +5673,21 @@ void testSuspendedRequestKeepsItsReplayPoint() {
   history.insert(history.end(), events.outputs[1].begin(), events.outputs[1].end());
   const auto state = resources.snapshot().stateCache;
   require(executor.resumptions == 0 && state.evictions == 1 && state.inUseEvictions == 0 &&
-              resources.probe(history, {}).cachedTokens() == 64,
+              resources.probe(history, {}).cachedTokens() == replay,
           "the growing peer took the suspended lane's replay point");
   host.pause(false);
   storage.growthBlocked = false;
   tickUntil(engine, now, [&] { return idle(engine); }, "the suspended lane did not finish");
-  require(executor.restored == 64, "the suspended lane did not resume from its replay point");
+  require(executor.restored == replay, "the suspended lane did not resume from its replay point");
   std::vector<uint32_t> next = first;
   next.insert(next.end(), events.outputs[1].begin(), events.outputs[1].end());
   next.resize(next.size() + 40, 7);
   engine.submit(request(4, next));
   tickUntil(engine, now, [&] { return idle(engine); }, "the next turn did not finish");
-  require(events.starts.back() == 64 &&
+  // It starts at the point its predecessor resumed from, or past it where
+  // that resumption's replay crossed a block (at 32 rows it replays 32 to 65
+  // and leaves a checkpoint at 64).
+  require(events.starts.back() >= replay &&
               resources.snapshot().stateCache.inUse == 0,
           "the next turn lost the replay point its predecessor resumed from");
 }
