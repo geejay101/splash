@@ -938,7 +938,8 @@ void costLineFitsTheSamples() {
 // (one lane's step is at least a draft's block whatever its chances), and the
 // step no more than a draft's block a lane at the narrow cap, or, where a
 // lane passes more than a draft's block, a verify block a lane at the wide
-// cap, no more than each lane holds. The
+// cap, no more than each lane holds, nor than the decode arena holds a step
+// of (ExecutionLimits::stepRows). The
 // choice weighs no expected tokens and no cost. A cycle counts at most twice
 // the larger of its line's price and the mean: a stall moves the line as a
 // cycle of that time does.
@@ -973,6 +974,9 @@ void costLineChoosesItsSteps() {
       passed += std::min({rows, holds[lane], CostLine::kLaneRows});
       most += std::min(holds[lane], cap);
     }
+    // A wide step holds no more than the decode arena does.
+    if (cap > kNarrow)
+      most = std::min(most, splash::model::ExecutionLimits::stepRows(static_cast<uint32_t>(chances.size())));
     return std::min(classEnd(std::max(passed, kNarrow)), most);
   };
   for (uint32_t lanes = 1; lanes <= CostLine::kLanes; ++lanes) {
@@ -1116,8 +1120,11 @@ void stepsOfNoCost() {
        {std::tuple{2U, 16U, std::optional<uint32_t>(StepCosts::kWideCap),
                    splash::ops::StepRows{2, 16, StepCosts::kWideCap}},
         std::tuple{2U, 16U, std::optional<uint32_t>(), splash::ops::StepRows{2, 16, 8}},
+        // No more rows than the decode arena holds a step of.
         std::tuple{2U, 80U, std::optional<uint32_t>(),
-                   splash::ops::StepRows{2, 2 * StepCosts::kWideCap, StepCosts::kWideCap}},
+                   splash::ops::StepRows{2, splash::model::ExecutionLimits::stepRows(2), StepCosts::kWideCap}},
+        std::tuple{8U, 256U, std::optional<uint32_t>(),
+                   splash::ops::StepRows{8, splash::model::ExecutionLimits::stepRows(8), StepCosts::kWideCap}},
         std::tuple{3U, 1U, std::optional<uint32_t>(), splash::ops::StepRows{3, 3, 8}},
         std::tuple{4U, 40U, std::optional<uint32_t>(StepCosts::kNarrowCap), splash::ops::StepRows{4, 32, 8}}}) {
     const splash::ops::StepRows got = StepCosts::forced(lanes, rows, cap);

@@ -784,6 +784,8 @@ struct ExecutionLimits final {
   static constexpr uint32_t draftProposalTokens = SPLASH_DRAFT_PROPOSAL_TOKENS;
   // The most rows of a lane's verify block, which every target kernel takes.
   static constexpr uint32_t targetVerifyRows = SPLASH_TARGET_VERIFY_ROWS;
+  // A row mask (a pending path, an acceptance's retained rows) is 32 bits.
+  static_assert(targetVerifyRows <= 32, "a verify block's rows fit a 32-bit row mask");
   static constexpr uint32_t draftContextTokens = SPLASH_DRAFT_SLIDING_WINDOW;
   // The most target layers a DFlash2 draft reads (its target_layer_ids).
   static constexpr uint32_t maximumDraftTargetLayers = 8;

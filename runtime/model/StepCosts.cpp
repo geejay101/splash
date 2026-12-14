@@ -1,5 +1,7 @@
 #include "model/StepCosts.hpp"
 
+#include "model/Model.hpp"
+
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -233,7 +235,9 @@ ops::StepRows StepCosts::block(std::span<const uint32_t> holds) {
 }
 
 ops::StepRows StepCosts::forced(uint32_t lanes, uint32_t rows, std::optional<uint32_t> laneCap) {
-  const uint32_t clamped = std::clamp(rows, lanes, lanes * laneCap.value_or(kWideCap));
+  // No more rows than the decode arena holds a step of (ExecutionLimits::stepRows).
+  const uint32_t most = std::min(lanes * laneCap.value_or(kWideCap), ExecutionLimits::stepRows(lanes));
+  const uint32_t clamped = std::clamp(rows, lanes, most);
   return {lanes, clamped, laneCap.value_or(ops::verifyLaneCap(clamped, lanes))};
 }
 
@@ -441,6 +445,8 @@ StepCosts::Choice CostLine::choose(std::span<const std::span<const float>> chanc
     choice.step.rows = 0;
     for (const uint32_t held : holds)
       choice.step.rows += std::min(held, kLaneRows);
+    // A step holds no more rows than the decode arena does.
+    choice.step.rows = std::min(choice.step.rows, ExecutionLimits::stepRows(lanes));
   }
   if (const auto next = std::ranges::upper_bound(classes_[lanes - 1], passed); next != classes_[lanes - 1].end())
     choice.step.rows = std::min(choice.step.rows, *next - 1);

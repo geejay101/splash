@@ -31,9 +31,11 @@ static_assert(offsetof(GDNDecodeBatchParams, conv_layer_bytes) == 8);
 // (kernels/decode/gdn.metal): the narrow rows (SPLASH_GDN_NARROW_ROWS), with
 // _r16 the wide ones (SPLASH_GDN_WIDE_ROWS), and with _r32 every row of a
 // verify block, the lean kernels (gdn_lean_rows). A row mask is 32 bits.
-static_assert(SPLASH_TARGET_VERIFY_ROWS == 32 && SPLASH_GDN_WIDE_ROWS == 16 &&
-                  SPLASH_GDN_NARROW_ROWS < SPLASH_GDN_WIDE_ROWS,
-              "the _r16 and _r32 kernels hold 16 and every row of a block");
+// The engine's scheduler tests build with a block of 16 (dev/native.mk), which
+// never selects _r32: a step's rows stay within the block.
+static_assert(SPLASH_GDN_WIDE_ROWS == 16 && SPLASH_GDN_NARROW_ROWS < SPLASH_GDN_WIDE_ROWS &&
+                  SPLASH_TARGET_VERIFY_ROWS >= SPLASH_GDN_WIDE_ROWS && SPLASH_TARGET_VERIFY_ROWS <= 32,
+              "the _r16 and _r32 kernels hold 16 and every row of a block of 16 to 32");
 
 // The compiled GDN shapes (kernels/prefill/gdn.metal, kernels/decode/gdn.metal),
 // of either gate, and their kernels' name suffix. The scan reads no packed
